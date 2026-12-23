@@ -1,0 +1,29 @@
+# Dependencies
+node_modules/
+
+# Build outputs
+dist/
+dist-electron/
+release/
+
+# Local databases & backups
+*.db
+*.db-wal
+*.db-shm
+*.sqlite
+*.sqlite3
+backups/
+
+# Environment & secrets
+.env
+.env.*
+!.env.example
+license.dat
+*.pem
+*.key
+
+# Logs & OS files
+logs/
+*.log
+.DS_Store
+Thumbs.db

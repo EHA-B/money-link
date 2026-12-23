@@ -1,0 +1,35 @@
+{
+  "name": "money-link",
+  "version": "0.1.0",
+  "description": "Money Link - Secure money transfer, partner settlement, cashbox, and shipment backend (Electron + Node.js + TypeScript + Knex + SQLite/PostgreSQL sync-ready)",
+  "main": "dist-electron/main/main.js",
+  "private": true,
+  "scripts": {
+    "typecheck": "tsc --noEmit",
+    "build:main": "tsc -p tsconfig.main.json",
+    "start": "electron .",
+    "test": "vitest run",
+    "test:watch": "vitest",
+    "db:migrate": "tsx src/main/db/cli.ts migrate",
+    "db:seed": "tsx src/main/db/cli.ts seed",
+    "db:status": "tsx src/main/db/cli.ts status"
+  },
+  "dependencies": {
+    "decimal.js": "^10.5.0",
+    "knex": "^3.1.0",
+    "pg": "^8.16.0",
+    "sqlite3": "^5.1.7",
+    "zod": "^3.25.0"
+  },
+  "devDependencies": {
+    "@types/node": "^22.15.0",
+    "@types/pg": "^8.15.4",
+    "electron": "^35.2.0",
+    "tsx": "^4.19.4",
+    "typescript": "^5.8.3",
+    "vitest": "^3.2.4"
+  },
+  "engines": {
+    "node": ">=20.0.0"
+  }
+}

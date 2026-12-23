@@ -1,0 +1,93 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta
+      http-equiv="Content-Security-Policy"
+      content="default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline';"
+    />
+    <title>Money Link Test — Connection & Auth</title>
+  </head>
+  <body>
+    <header id="app-header"></header>
+    <h1>Connection &amp; Auth / Users</h1>
+
+    <fieldset>
+      <legend>Connection Smoke Test</legend>
+      <button type="button" id="btn-smoke">Run Connection Smoke Test</button>
+      <button type="button" id="btn-session">Get Current Session</button>
+      <button type="button" id="btn-logout">Logout</button>
+    </fieldset>
+
+    <fieldset>
+      <legend>Login (default seed: admin / Admin@12345!)</legend>
+      <form id="form-login">
+        <label>Username: <input name="username" value="admin" required /></label><br />
+        <label>Password: <input name="password" type="password" value="Admin@12345!" required /></label><br />
+        <button type="submit">Login</button>
+      </form>
+    </fieldset>
+
+    <fieldset>
+      <legend>Change Password</legend>
+      <form id="form-change-password">
+        <label>Current Password: <input name="currentPassword" type="password" required /></label><br />
+        <label>New Password (min 8 chars): <input name="newPassword" type="password" required /></label><br />
+        <button type="submit">Change Password</button>
+      </form>
+    </fieldset>
+
+    <fieldset>
+      <legend>Users &amp; Roles</legend>
+      <button type="button" id="btn-list-users">List Users</button>
+      <button type="button" id="btn-list-roles">List Roles</button>
+      <hr />
+      <form id="form-create-user">
+        <strong>Create User</strong><br />
+        <label>Username: <input name="username" required /></label><br />
+        <label>Password: <input name="password" type="password" required /></label><br />
+        <label>Full Name: <input name="fullName" required /></label><br />
+        <label>Phone: <input name="phone" /></label><br />
+        <label>Role IDs (comma-separated, e.g. 2): <input name="roleIds" data-type="csv-int" required /></label><br />
+        <button type="submit">Create User</button>
+      </form>
+      <hr />
+      <form id="form-update-user">
+        <strong>Update User</strong><br />
+        <label>User ID: <input name="userId" type="number" data-type="int" required /></label><br />
+        <label>Full Name: <input name="fullName" /></label><br />
+        <label>Phone: <input name="phone" /></label><br />
+        <label>Is Active:
+          <select name="isActive" data-type="bool">
+            <option value="">(unchanged)</option>
+            <option value="true">true</option>
+            <option value="false">false</option>
+          </select>
+        </label><br />
+        <button type="submit">Update User</button>
+      </form>
+      <hr />
+      <form id="form-deactivate-user">
+        <strong>Deactivate User</strong><br />
+        <label>User ID: <input name="userId" type="number" data-type="int" required /></label>
+        <button type="submit">Deactivate</button>
+      </form>
+      <hr />
+      <form id="form-assign-roles">
+        <strong>Assign Roles</strong><br />
+        <label>User ID: <input name="userId" type="number" data-type="int" required /></label><br />
+        <label>Role IDs (comma-separated): <input name="roleIds" data-type="csv-int" required /></label><br />
+        <button type="submit">Assign Roles</button>
+      </form>
+    </fieldset>
+
+    <hr />
+    <h2>Output</h2>
+    <pre id="output">(no calls yet)</pre>
+    <h3>History</h3>
+    <ul id="history"></ul>
+
+    <script src="./shared.js"></script>
+    <script src="./pages/auth.js"></script>
+  </body>
+</html>

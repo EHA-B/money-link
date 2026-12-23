@@ -1,0 +1,202 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta
+      http-equiv="Content-Security-Policy"
+      content="default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline';"
+    />
+    <title>Money Link Test — Cashboxes & Partners</title>
+  </head>
+  <body>
+    <header id="app-header"></header>
+    <h1>Cashboxes &amp; External Partners</h1>
+
+    <fieldset>
+      <legend>Cashboxes</legend>
+      <button type="button" id="btn-list-cashboxes">List Cashboxes</button>
+      <hr />
+      <form id="form-create-cashbox">
+        <strong>Create Cashbox</strong><br />
+        <label>Name: <input name="name" required /></label><br />
+        <label>Currency ID: <input name="currencyId" type="number" data-type="int" required /></label><br />
+        <label>Opening Balance: <input name="openingBalance" value="0" required /></label><br />
+        <button type="submit">Create Cashbox</button>
+      </form>
+      <hr />
+      <form id="form-get-cashbox-balance">
+        <label>Get Cashbox Balance (ID): <input name="cashboxId" type="number" data-type="int" required /></label>
+        <button type="submit">Get Balance</button>
+      </form>
+      <hr />
+      <form id="form-cashbox-movement">
+        <strong>Record Cashbox Movement</strong><br />
+        <label>Cashbox ID: <input name="cashboxId" type="number" data-type="int" required /></label><br />
+        <label>Type:
+          <select name="transactionType" required>
+            <option value="REVENUE">REVENUE</option>
+            <option value="EXPENSE">EXPENSE</option>
+            <option value="ADJUSTMENT">ADJUSTMENT</option>
+          </select>
+        </label><br />
+        <label>Direction (required for ADJUSTMENT):
+          <select name="direction">
+            <option value="">(auto)</option>
+            <option value="IN">IN</option>
+            <option value="OUT">OUT</option>
+          </select>
+        </label><br />
+        <label>Amount: <input name="amount" required /></label><br />
+        <label>Description: <input name="description" /></label><br />
+        <label>Idempotency Key: <input name="idempotencyKey" /></label><br />
+        <button type="submit">Record Movement</button>
+      </form>
+      <hr />
+      <form id="form-cashbox-transfer">
+        <strong>Internal Cashbox Transfer</strong><br />
+        <label>From Cashbox ID: <input name="fromCashboxId" type="number" data-type="int" required /></label><br />
+        <label>To Cashbox ID: <input name="toCashboxId" type="number" data-type="int" required /></label><br />
+        <label>Amount: <input name="amount" required /></label><br />
+        <label>Description: <input name="description" /></label><br />
+        <label>Idempotency Key: <input name="idempotencyKey" /></label><br />
+        <button type="submit">Transfer</button>
+      </form>
+      <hr />
+      <form id="form-cashbox-reverse">
+        <strong>Reverse Cashbox Movement</strong><br />
+        <label>Transaction ID: <input name="transactionId" type="number" data-type="int" required /></label><br />
+        <label>Reason: <input name="reason" required /></label><br />
+        <button type="submit">Reverse</button>
+      </form>
+      <hr />
+      <form id="form-cashbox-statement">
+        <strong>Get Cashbox Statement</strong><br />
+        <label>Cashbox ID: <input name="cashboxId" type="number" data-type="int" required /></label>
+        <label>From Date (ISO): <input name="fromDate" /></label>
+        <label>To Date (ISO): <input name="toDate" /></label>
+        <button type="submit">Get Statement</button>
+      </form>
+    </fieldset>
+
+    <fieldset>
+      <legend>External Partners &amp; Accounts</legend>
+      <form id="form-list-partners">
+        <label>Search Query: <input name="query" /></label>
+        <label>Type:
+          <select name="partnerType">
+            <option value="">(all)</option>
+            <option value="AGENT">AGENT</option>
+            <option value="OFFICE">OFFICE</option>
+          </select>
+        </label>
+        <label>Include Inactive: <input name="includeInactive" type="checkbox" /></label>
+        <button type="submit">List Partners</button>
+      </form>
+      <hr />
+      <form id="form-create-partner">
+        <strong>Create Partner</strong><br />
+        <label>Name: <input name="name" required /></label><br />
+        <label>Type:
+          <select name="partnerType" required>
+            <option value="OFFICE">OFFICE</option>
+            <option value="AGENT">AGENT</option>
+          </select>
+        </label><br />
+        <label>Phone: <input name="phone" /></label><br />
+        <label>Country: <input name="country" /></label><br />
+        <label>City: <input name="city" /></label><br />
+        <button type="submit">Create Partner</button>
+      </form>
+      <hr />
+      <form id="form-open-partner-account">
+        <strong>Open Partner Currency Account</strong><br />
+        <label>Partner ID: <input name="partnerId" type="number" data-type="int" required /></label><br />
+        <label>Currency ID: <input name="currencyId" type="number" data-type="int" required /></label><br />
+        <label>Opening Balance: <input name="openingBalance" value="0" required /></label><br />
+        <button type="submit">Open Account</button>
+      </form>
+      <hr />
+      <form id="form-partner-balances">
+        <label>Get Partner Balances (Partner ID): <input name="partnerId" type="number" data-type="int" required /></label>
+        <button type="submit">Get Balances</button>
+      </form>
+      <hr />
+      <form id="form-partner-movement">
+        <strong>Record Partner Movement</strong><br />
+        <label>Partner Account ID: <input name="partnerAccountId" type="number" data-type="int" required /></label><br />
+        <label>Type:
+          <select name="transactionType" required>
+            <option value="RECEIVED_FROM_PARTNER">RECEIVED_FROM_PARTNER</option>
+            <option value="SENT_TO_PARTNER">SENT_TO_PARTNER</option>
+            <option value="EXPENSE">EXPENSE</option>
+            <option value="REVENUE">REVENUE</option>
+            <option value="ADJUSTMENT">ADJUSTMENT</option>
+          </select>
+        </label><br />
+        <label>Direction (required for ADJUSTMENT):
+          <select name="direction">
+            <option value="">(auto)</option>
+            <option value="IN">IN</option>
+            <option value="OUT">OUT</option>
+          </select>
+        </label><br />
+        <label>Amount: <input name="amount" required /></label><br />
+        <label>Optional Cashbox ID: <input name="cashboxId" type="number" data-type="int" /></label><br />
+        <label>Optional Transfer ID: <input name="transferId" type="number" data-type="int" /></label><br />
+        <label>Description: <input name="description" /></label><br />
+        <label>Idempotency Key: <input name="idempotencyKey" /></label><br />
+        <button type="submit">Record Partner Movement</button>
+      </form>
+      <hr />
+      <form id="form-partner-reverse">
+        <strong>Reverse Partner Movement</strong><br />
+        <label>Transaction ID: <input name="transactionId" type="number" data-type="int" required /></label><br />
+        <label>Reason: <input name="reason" required /></label><br />
+        <button type="submit">Reverse</button>
+      </form>
+      <hr />
+      <form id="form-partner-statement">
+        <strong>Get Partner Account Statement</strong><br />
+        <label>Partner Account ID: <input name="partnerAccountId" type="number" data-type="int" required /></label>
+        <label>From Date (ISO): <input name="fromDate" /></label>
+        <label>To Date (ISO): <input name="toDate" /></label>
+        <button type="submit">Get Statement</button>
+      </form>
+      <hr />
+      <form id="form-create-fee-rule">
+        <strong>Create Partner Fee Rule</strong><br />
+        <label>Partner ID: <input name="partnerId" type="number" data-type="int" required /></label><br />
+        <label>Fee Type:
+          <select name="feeType">
+            <option value="DELIVERY_COMMISSION">DELIVERY_COMMISSION</option>
+            <option value="OTHER">OTHER</option>
+          </select>
+        </label><br />
+        <label>Calculation Type:
+          <select name="calculationType">
+            <option value="FIXED">FIXED</option>
+            <option value="PERCENTAGE">PERCENTAGE</option>
+          </select>
+        </label><br />
+        <label>Fixed Amount (for FIXED): <input name="fixedAmount" /></label><br />
+        <label>Percentage (for PERCENTAGE): <input name="percentage" /></label><br />
+        <label>Currency ID: <input name="currencyId" type="number" data-type="int" /></label><br />
+        <button type="submit">Create Fee Rule</button>
+      </form>
+      <hr />
+      <form id="form-list-fee-rules">
+        <label>List Fee Rules (Partner ID): <input name="partnerId" type="number" data-type="int" required /></label>
+        <button type="submit">List Fee Rules</button>
+      </form>
+    </fieldset>
+
+    <hr />
+    <h2>Output</h2>
+    <pre id="output">(no calls yet)</pre>
+    <h3>History</h3>
+    <ul id="history"></ul>
+
+    <script src="./shared.js"></script>
+    <script src="./pages/finance.js"></script>
+  </body>
+</html>

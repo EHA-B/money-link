@@ -1,0 +1,111 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta
+      http-equiv="Content-Security-Policy"
+      content="default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline';"
+    />
+    <title>Money Link Test — Shipments & Invoices</title>
+  </head>
+  <body>
+    <header id="app-header"></header>
+    <h1>Shipments &amp; Invoices</h1>
+
+    <fieldset>
+      <legend>Shipments</legend>
+      <form id="form-create-shipment">
+        <strong>Create Shipment</strong><br />
+        <label>Sender Customer ID: <input name="senderCustomerId" type="number" data-type="int" /></label><br />
+        <label>Sender Partner ID: <input name="senderPartnerId" type="number" data-type="int" /></label><br />
+        <label>Receiver Customer ID: <input name="receiverCustomerId" type="number" data-type="int" /></label><br />
+        <label>External Partner ID: <input name="externalPartnerId" type="number" data-type="int" /></label><br />
+        <label>Origin: <input name="origin" /></label><br />
+        <label>Destination: <input name="destination" /></label><br />
+        <label>Description: <input name="description" /></label><br />
+        <label>Weight: <input name="weight" /></label><br />
+        <label>Quantity: <input name="quantity" type="number" data-type="int" value="1" /></label><br />
+        <label>Shipping Fee: <input name="shippingFee" value="0" /></label><br />
+        <label>Currency ID: <input name="currencyId" type="number" data-type="int" /></label><br />
+        <label>Transfer ID: <input name="transferId" type="number" data-type="int" /></label><br />
+        <button type="submit">Create Shipment</button>
+      </form>
+      <hr />
+      <form id="form-search-shipments">
+        <label>Tracking #: <input name="trackingNumber" /></label>
+        <label>Status: <input name="statusCode" placeholder="REGISTERED" /></label>
+        <button type="submit">Search Shipments</button>
+      </form>
+      <hr />
+      <form id="form-get-shipment">
+        <label>Get Shipment By ID: <input name="id" type="number" data-type="int" required /></label>
+        <button type="submit">Get</button>
+      </form>
+      <hr />
+      <form id="form-update-shipment-status">
+        <strong>Update Shipment Status</strong><br />
+        <label>Shipment ID: <input name="shipmentId" type="number" data-type="int" required /></label><br />
+        <label>Status:
+          <select name="statusCode" required>
+            <option value="REGISTERED">REGISTERED</option>
+            <option value="RECEIVED">RECEIVED</option>
+            <option value="IN_TRANSIT">IN_TRANSIT</option>
+            <option value="ARRIVED">ARRIVED</option>
+            <option value="READY_FOR_DELIVERY">READY_FOR_DELIVERY</option>
+            <option value="DELIVERED">DELIVERED</option>
+            <option value="CANCELLED">CANCELLED</option>
+            <option value="RETURNED">RETURNED</option>
+            <option value="LOST">LOST</option>
+          </select>
+        </label><br />
+        <label>Location: <input name="location" /></label><br />
+        <label>Notes: <input name="notes" /></label><br />
+        <button type="submit">Update Status</button>
+      </form>
+    </fieldset>
+
+    <fieldset>
+      <legend>Invoices</legend>
+      <form id="form-create-invoice">
+        <strong>Create Invoice</strong><br />
+        <label>Customer ID: <input name="customerId" type="number" data-type="int" /></label><br />
+        <label>Transfer ID: <input name="transferId" type="number" data-type="int" /></label><br />
+        <label>Shipment ID: <input name="shipmentId" type="number" data-type="int" /></label><br />
+        <label>Currency ID: <input name="currencyId" type="number" data-type="int" required /></label><br />
+        <label>Discount: <input name="discount" value="0" /></label><br />
+        <label>Items JSON:<br />
+          <textarea name="itemsJson" rows="4" cols="60" required>[{"description":"Transfer service fee","quantity":"1","unitPrice":"15.00"}]</textarea>
+        </label><br />
+        <button type="submit">Create Invoice</button>
+      </form>
+      <hr />
+      <form id="form-search-invoices">
+        <label>Invoice #: <input name="invoiceNumber" /></label>
+        <label>Status: <input name="status" placeholder="ISSUED" /></label>
+        <label>Customer ID: <input name="customerId" type="number" data-type="int" /></label>
+        <button type="submit">Search Invoices</button>
+      </form>
+      <hr />
+      <form id="form-get-invoice">
+        <label>Get Invoice By ID: <input name="id" type="number" data-type="int" required /></label>
+        <button type="submit">Get</button>
+      </form>
+      <hr />
+      <form id="form-cancel-invoice">
+        <strong>Cancel Invoice</strong><br />
+        <label>Invoice ID: <input name="invoiceId" type="number" data-type="int" required /></label><br />
+        <label>Reason: <input name="reason" required /></label><br />
+        <button type="submit">Cancel Invoice</button>
+      </form>
+    </fieldset>
+
+    <hr />
+    <h2>Output</h2>
+    <pre id="output">(no calls yet)</pre>
+    <h3>History</h3>
+    <ul id="history"></ul>
+
+    <script src="./shared.js"></script>
+    <script src="./pages/operations.js"></script>
+  </body>
+</html>

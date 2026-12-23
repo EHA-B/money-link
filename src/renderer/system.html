@@ -1,0 +1,95 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta
+      http-equiv="Content-Security-Policy"
+      content="default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline';"
+    />
+    <title>Money Link Test — System, Audit, Backup & Sync</title>
+  </head>
+  <body>
+    <header id="app-header"></header>
+    <h1>System, Audit, Backup &amp; Sync</h1>
+
+    <fieldset>
+      <legend>Reconciliation &amp; Integrity Check</legend>
+      <button type="button" id="btn-reconcile">Run Integrity &amp; Reconciliation Check</button>
+    </fieldset>
+
+    <fieldset>
+      <legend>SQLite Backups</legend>
+      <form id="form-create-backup">
+        <label>Target File Path: <input name="targetPath" size="50" placeholder="C:\temp\money-link-backup.db" required /></label>
+        <button type="submit">Create Backup</button>
+      </form>
+      <hr />
+      <form id="form-verify-backup">
+        <label>Backup File Path: <input name="backupPath" size="50" placeholder="C:\temp\money-link-backup.db" required /></label>
+        <button type="submit">Verify Backup</button>
+      </form>
+    </fieldset>
+
+    <fieldset>
+      <legend>Audit Logs &amp; Notifications</legend>
+      <form id="form-list-audits">
+        <label>Table Name: <input name="tableName" /></label>
+        <label>Record ID: <input name="recordId" type="number" data-type="int" /></label>
+        <label>Action: <input name="action" /></label>
+        <label>Page: <input name="page" type="number" data-type="int" value="1" /></label>
+        <label>Page Size: <input name="pageSize" type="number" data-type="int" value="25" /></label>
+        <button type="submit">List Audit Logs</button>
+      </form>
+      <hr />
+      <button type="button" id="btn-list-notifications">List All Notifications</button>
+      <button type="button" id="btn-list-notifications-unread">List Unread Notifications</button>
+      <form id="form-mark-read">
+        <label>Mark Notification Read (ID): <input name="id" type="number" data-type="int" required /></label>
+        <button type="submit">Mark Read</button>
+      </form>
+    </fieldset>
+
+    <fieldset>
+      <legend>Sync Engine (OFFLINE SQLite vs ONLINE_SYNC PostgreSQL)</legend>
+      <button type="button" id="btn-sync-status">Get Sync Status</button>
+      <button type="button" id="btn-sync-push">Push Pending Outbox</button>
+      <button type="button" id="btn-sync-pull">Pull Remote Deltas</button>
+      <button type="button" id="btn-sync-conflicts">List Open Conflicts</button>
+      <hr />
+      <form id="form-set-edition">
+        <strong>Set Edition</strong><br />
+        <label>Edition:
+          <select name="edition" required>
+            <option value="OFFLINE">OFFLINE</option>
+            <option value="ONLINE_SYNC">ONLINE_SYNC</option>
+          </select>
+        </label><br />
+        <label>Sync API URL: <input name="syncApiUrl" size="40" placeholder="https://sync.example.com" /></label><br />
+        <label>Tenant ID: <input name="tenantId" placeholder="tenant-001" /></label><br />
+        <button type="submit">Update Edition</button>
+      </form>
+      <hr />
+      <form id="form-resolve-conflict">
+        <strong>Resolve Conflict</strong><br />
+        <label>Conflict ID: <input name="conflictId" type="number" data-type="int" required /></label><br />
+        <label>Resolution:
+          <select name="resolution" required>
+            <option value="RESOLVED_SERVER">RESOLVED_SERVER</option>
+            <option value="RESOLVED_LOCAL">RESOLVED_LOCAL</option>
+            <option value="DISMISSED">DISMISSED</option>
+          </select>
+        </label><br />
+        <button type="submit">Resolve</button>
+      </form>
+    </fieldset>
+
+    <hr />
+    <h2>Output</h2>
+    <pre id="output">(no calls yet)</pre>
+    <h3>History</h3>
+    <ul id="history"></ul>
+
+    <script src="./shared.js"></script>
+    <script src="./pages/system.js"></script>
+  </body>
+</html>

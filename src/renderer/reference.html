@@ -1,0 +1,164 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta
+      http-equiv="Content-Security-Policy"
+      content="default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline';"
+    />
+    <title>Money Link Test — Reference & Customers</title>
+  </head>
+  <body>
+    <header id="app-header"></header>
+    <h1>Currencies, Exchange Rates, Categories, Statuses &amp; Customers</h1>
+
+    <fieldset>
+      <legend>Statuses</legend>
+      <button type="button" id="btn-transfer-statuses">List Transfer Statuses</button>
+      <button type="button" id="btn-shipment-statuses">List Shipment Statuses</button>
+    </fieldset>
+
+    <fieldset>
+      <legend>Currencies</legend>
+      <button type="button" id="btn-list-currencies">List Active Currencies</button>
+      <button type="button" id="btn-list-currencies-all">List All Currencies</button>
+      <hr />
+      <form id="form-create-currency">
+        <strong>Create Currency</strong><br />
+        <label>Code: <input name="code" placeholder="GBP" required /></label><br />
+        <label>Name: <input name="name" placeholder="British Pound" required /></label><br />
+        <label>Symbol: <input name="symbol" placeholder="£" /></label><br />
+        <label>Decimal Places: <input name="decimalPlaces" type="number" data-type="int" value="2" required /></label><br />
+        <button type="submit">Create Currency</button>
+      </form>
+      <hr />
+      <form id="form-update-currency">
+        <strong>Update Currency</strong><br />
+        <label>ID: <input name="id" type="number" data-type="int" required /></label><br />
+        <label>Name: <input name="name" /></label><br />
+        <label>Symbol: <input name="symbol" /></label><br />
+        <label>Decimal Places: <input name="decimalPlaces" type="number" data-type="int" /></label><br />
+        <label>Is Active:
+          <select name="isActive" data-type="bool">
+            <option value="">(unchanged)</option>
+            <option value="true">true</option>
+            <option value="false">false</option>
+          </select>
+        </label><br />
+        <button type="submit">Update Currency</button>
+      </form>
+      <hr />
+      <form id="form-deactivate-currency">
+        <strong>Deactivate Currency</strong><br />
+        <label>ID: <input name="id" type="number" data-type="int" required /></label>
+        <button type="submit">Deactivate</button>
+      </form>
+    </fieldset>
+
+    <fieldset>
+      <legend>Exchange Rates</legend>
+      <form id="form-record-rate">
+        <strong>Record Exchange Rate</strong><br />
+        <label>From Currency ID: <input name="fromCurrencyId" type="number" data-type="int" required /></label><br />
+        <label>To Currency ID: <input name="toCurrencyId" type="number" data-type="int" required /></label><br />
+        <label>Rate: <input name="rate" placeholder="1500" required /></label><br />
+        <label>Rate Type: <input name="rateType" value="STANDARD" /></label><br />
+        <button type="submit">Record Rate</button>
+      </form>
+      <hr />
+      <form id="form-latest-rate">
+        <strong>Get Latest Rate</strong><br />
+        <label>From Currency ID: <input name="fromCurrencyId" type="number" data-type="int" required /></label><br />
+        <label>To Currency ID: <input name="toCurrencyId" type="number" data-type="int" required /></label><br />
+        <label>Rate Type: <input name="rateType" value="STANDARD" /></label><br />
+        <button type="submit">Get Latest</button>
+      </form>
+      <hr />
+      <form id="form-list-rates">
+        <strong>List Exchange Rates</strong><br />
+        <label>From Currency ID: <input name="fromCurrencyId" type="number" data-type="int" /></label>
+        <label>To Currency ID: <input name="toCurrencyId" type="number" data-type="int" /></label>
+        <label>Page: <input name="page" type="number" data-type="int" value="1" /></label>
+        <label>Page Size: <input name="pageSize" type="number" data-type="int" value="25" /></label>
+        <button type="submit">List Rates</button>
+      </form>
+    </fieldset>
+
+    <fieldset>
+      <legend>Financial Categories</legend>
+      <button type="button" id="btn-list-categories">List Categories</button>
+      <hr />
+      <form id="form-create-category">
+        <strong>Create Category</strong><br />
+        <label>Name: <input name="name" required /></label><br />
+        <label>Type:
+          <select name="categoryType" required>
+            <option value="EXPENSE">EXPENSE</option>
+            <option value="REVENUE">REVENUE</option>
+          </select>
+        </label><br />
+        <label>Description: <input name="description" /></label><br />
+        <button type="submit">Create Category</button>
+      </form>
+      <hr />
+      <form id="form-deactivate-category">
+        <strong>Deactivate Category</strong><br />
+        <label>ID: <input name="id" type="number" data-type="int" required /></label>
+        <button type="submit">Deactivate</button>
+      </form>
+    </fieldset>
+
+    <fieldset>
+      <legend>Customers</legend>
+      <form id="form-create-customer">
+        <strong>Create Customer</strong><br />
+        <label>Full Name: <input name="fullName" required /></label><br />
+        <label>Phone: <input name="phone" /></label><br />
+        <label>National ID: <input name="nationalId" /></label><br />
+        <label>Address: <input name="address" /></label><br />
+        <label>Notes: <input name="notes" /></label><br />
+        <button type="submit">Create Customer</button>
+      </form>
+      <hr />
+      <form id="form-search-customers">
+        <strong>Search Customers</strong><br />
+        <label>Query: <input name="query" /></label>
+        <label>Phone: <input name="phone" /></label>
+        <label>National ID: <input name="nationalId" /></label>
+        <label>Include Inactive: <input name="includeInactive" type="checkbox" /></label>
+        <label>Page: <input name="page" type="number" data-type="int" value="1" /></label>
+        <label>Page Size: <input name="pageSize" type="number" data-type="int" value="25" /></label>
+        <button type="submit">Search</button>
+      </form>
+      <hr />
+      <form id="form-get-customer">
+        <label>Get Customer By ID: <input name="id" type="number" data-type="int" required /></label>
+        <button type="submit">Get</button>
+      </form>
+      <hr />
+      <form id="form-update-customer">
+        <strong>Update Customer</strong><br />
+        <label>ID: <input name="id" type="number" data-type="int" required /></label><br />
+        <label>Full Name: <input name="fullName" /></label><br />
+        <label>Phone: <input name="phone" /></label><br />
+        <label>National ID: <input name="nationalId" /></label><br />
+        <label>Notes: <input name="notes" /></label><br />
+        <button type="submit">Update Customer</button>
+      </form>
+      <hr />
+      <form id="form-deactivate-customer">
+        <label>Deactivate Customer ID: <input name="id" type="number" data-type="int" required /></label>
+        <button type="submit">Deactivate</button>
+      </form>
+    </fieldset>
+
+    <hr />
+    <h2>Output</h2>
+    <pre id="output">(no calls yet)</pre>
+    <h3>History</h3>
+    <ul id="history"></ul>
+
+    <script src="./shared.js"></script>
+    <script src="./pages/reference.js"></script>
+  </body>
+</html>

@@ -1,0 +1,147 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta
+      http-equiv="Content-Security-Policy"
+      content="default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline';"
+    />
+    <title>Money Link Test — Transfers & Deliveries</title>
+  </head>
+  <body>
+    <header id="app-header"></header>
+    <h1>Transfers &amp; Deliveries</h1>
+
+    <fieldset>
+      <legend>Create Transfer</legend>
+      <form id="form-create-transfer">
+        <label>Transfer Type:
+          <select name="transferType">
+            <option value="LOCAL">LOCAL</option>
+            <option value="EXTERNAL">EXTERNAL</option>
+          </select>
+        </label><br />
+        <label>Sender Customer ID (XOR with partner): <input name="senderCustomerId" type="number" data-type="int" /></label><br />
+        <label>Sender Partner ID (XOR with customer): <input name="senderPartnerId" type="number" data-type="int" /></label><br />
+        <label>On Behalf Of Customer ID: <input name="onBehalfOfCustomerId" type="number" data-type="int" /></label><br />
+        <label>Receiver Customer ID: <input name="receiverCustomerId" type="number" data-type="int" /></label><br />
+        <label>Source Currency ID: <input name="sourceCurrencyId" type="number" data-type="int" required /></label><br />
+        <label>Destination Currency ID: <input name="destinationCurrencyId" type="number" data-type="int" required /></label><br />
+        <label>Source Amount: <input name="sourceAmount" required /></label><br />
+        <label>Exchange Rate (optional if same currency or rate exists): <input name="exchangeRate" /></label><br />
+        <label>Fee Amount: <input name="feeAmount" value="0" /></label><br />
+        <label>Optional Cashbox ID (cash-in): <input name="cashboxId" type="number" data-type="int" /></label><br />
+        <label>Notes: <input name="notes" /></label><br />
+        <label>Idempotency Key: <input name="idempotencyKey" /></label><br />
+        <button type="submit">Create Transfer</button>
+      </form>
+    </fieldset>
+
+    <fieldset>
+      <legend>Search / Inspect Transfer</legend>
+      <form id="form-search-transfers">
+        <label>Transfer #: <input name="transferNumber" /></label>
+        <label>Status:
+          <select name="statusCode">
+            <option value="">(all)</option>
+            <option value="PENDING">PENDING</option>
+            <option value="PROCESSING">PROCESSING</option>
+            <option value="READY">READY</option>
+            <option value="DELIVERED">DELIVERED</option>
+            <option value="CANCELLED">CANCELLED</option>
+            <option value="RETURNED">RETURNED</option>
+          </select>
+        </label>
+        <label>Page: <input name="page" type="number" data-type="int" value="1" /></label>
+        <label>Page Size: <input name="pageSize" type="number" data-type="int" value="25" /></label>
+        <button type="submit">Search</button>
+      </form>
+      <hr />
+      <form id="form-get-transfer">
+        <label>Get Transfer By ID: <input name="id" type="number" data-type="int" required /></label>
+        <button type="submit">Get Details</button>
+      </form>
+    </fieldset>
+
+    <fieldset>
+      <legend>Transition Status</legend>
+      <form id="form-transition-transfer">
+        <label>Transfer ID: <input name="transferId" type="number" data-type="int" required /></label><br />
+        <label>Target Status:
+          <select name="targetStatusCode" required>
+            <option value="PROCESSING">PROCESSING</option>
+            <option value="READY">READY</option>
+          </select>
+        </label><br />
+        <label>Notes: <input name="notes" /></label><br />
+        <button type="submit">Transition Status</button>
+      </form>
+    </fieldset>
+
+    <fieldset>
+      <legend>Add Transfer Charge</legend>
+      <form id="form-add-charge">
+        <label>Transfer ID: <input name="transferId" type="number" data-type="int" required /></label><br />
+        <label>Category ID: <input name="categoryId" type="number" data-type="int" required /></label><br />
+        <label>Charge Type:
+          <select name="chargeType" required>
+            <option value="EXPENSE">EXPENSE</option>
+            <option value="REVENUE">REVENUE</option>
+          </select>
+        </label><br />
+        <label>Amount: <input name="amount" required /></label><br />
+        <label>Currency ID: <input name="currencyId" type="number" data-type="int" required /></label><br />
+        <label>Optional Partner ID: <input name="partnerId" type="number" data-type="int" /></label><br />
+        <label>Optional Cashbox ID: <input name="cashboxId" type="number" data-type="int" /></label><br />
+        <label>Description: <input name="description" /></label><br />
+        <button type="submit">Add Charge</button>
+      </form>
+    </fieldset>
+
+    <fieldset>
+      <legend>Deliver Transfer (transfer must be READY)</legend>
+      <form id="form-deliver-transfer">
+        <label>Transfer ID: <input name="transferId" type="number" data-type="int" required /></label><br />
+        <label>Receiver Customer ID: <input name="receiverCustomerId" type="number" data-type="int" required /></label><br />
+        <label>Optional Delivery Partner ID: <input name="deliveryPartnerId" type="number" data-type="int" /></label><br />
+        <label>Delivery Fee: <input name="deliveryFee" value="0" /></label><br />
+        <label>Delivery Fee Currency ID: <input name="deliveryFeeCurrencyId" type="number" data-type="int" /></label><br />
+        <label>Fee Paid By:
+          <select name="feePaidBy">
+            <option value="PARTNER">PARTNER</option>
+            <option value="RECEIVER">RECEIVER</option>
+            <option value="SENDER">SENDER</option>
+            <option value="CENTER">CENTER</option>
+          </select>
+        </label><br />
+        <label>Amount Delivered (optional): <input name="amountDelivered" /></label><br />
+        <label>Optional Payout Cashbox ID: <input name="cashboxId" type="number" data-type="int" /></label><br />
+        <label>Verified Name: <input name="verifiedName" /></label><br />
+        <label>Verified Phone: <input name="verifiedPhone" /></label><br />
+        <label>Verified National ID: <input name="verifiedNationalId" /></label><br />
+        <label>Notes: <input name="notes" /></label><br />
+        <label>Idempotency Key: <input name="idempotencyKey" /></label><br />
+        <button type="submit">Deliver Transfer</button>
+      </form>
+    </fieldset>
+
+    <fieldset>
+      <legend>Cancel Transfer (never deletes; creates compensating reversals)</legend>
+      <form id="form-cancel-transfer">
+        <label>Transfer ID: <input name="transferId" type="number" data-type="int" required /></label><br />
+        <label>Reason: <input name="reason" required /></label><br />
+        <label>Idempotency Key: <input name="idempotencyKey" /></label><br />
+        <button type="submit">Cancel Transfer</button>
+      </form>
+    </fieldset>
+
+    <hr />
+    <h2>Output</h2>
+    <pre id="output">(no calls yet)</pre>
+    <h3>History</h3>
+    <ul id="history"></ul>
+
+    <script src="./shared.js"></script>
+    <script src="./pages/transfers.js"></script>
+  </body>
+</html>
