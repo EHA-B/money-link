@@ -1,13 +1,26 @@
 import type { IpcMain, IpcMainInvokeEvent } from 'electron';
 import { AppError, normalizeError } from '../../shared/errors';
+import { IPC_CHANNELS } from '../../shared/ipc-channels';
 import { fail, ok, type IpcResponse } from '../../shared/types/envelope';
+import type { BackendContainer } from '../container';
 import { logger } from '../utils/logger';
+
+const PUBLIC_IPC_CHANNELS: ReadonlySet<string> = new Set([
+  IPC_CHANNELS.AUTH_LOGIN,
+  IPC_CHANNELS.AUTH_LOGOUT,
+  IPC_CHANNELS.AUTH_GET_SESSION
+]);
 
 export interface IpcRegistrarOptions {
   /**
-   * Validates that the IPC message originates from the trusted app window/frame (Rule 3).
+   * Validates that the IPC message originates from the trusted app window/frame.
    */
   isTrustedSender: (event: IpcMainInvokeEvent) => boolean;
+  /**
+   * Container used by the Global IPC Auth Gate to enforce authentication,
+   * active-user status, and mandatory password change BEFORE any validation runs.
+   */
+  container: BackendContainer;
 }
 
 export function createIpcRegistrar(ipcMain: IpcMain, options: IpcRegistrarOptions) {
@@ -20,6 +33,26 @@ export function createIpcRegistrar(ipcMain: IpcMain, options: IpcRegistrarOption
         if (!options.isTrustedSender(event)) {
           throw new AppError('INVALID_IPC_SENDER', 'Untrusted IPC sender');
         }
+
+        // Global IPC Auth Gate runs BEFORE any Zod validation or handler logic
+        if (!PUBLIC_IPC_CHANNELS.has(channel)) {
+          const user = options.container.session.requireCurrentUser();
+          const fresh = await options.container.repositories.user.findRawById(user.id);
+          if (!fresh || Number(fresh.is_active) !== 1) {
+            options.container.session.invalidateUser(user.id);
+            throw new AppError('ACCOUNT_INACTIVE', 'User account is deactivated');
+          }
+          if (
+            Number(fresh.must_change_password ?? 0) === 1 &&
+            channel !== IPC_CHANNELS.AUTH_CHANGE_PASSWORD
+          ) {
+            throw new AppError(
+              'UNAUTHORIZED',
+              'Password change is required before accessing system features'
+            );
+          }
+        }
+
         const data = await handler(payload, event);
         return ok(data);
       } catch (err) {

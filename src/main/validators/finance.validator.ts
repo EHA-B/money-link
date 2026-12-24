@@ -1,13 +1,15 @@
 import { z } from 'zod';
 import {
   directionSchema,
+  fromDateFilterSchema,
   idempotencyKeySchema,
   nonNegativeMoneySchema,
   optionalPositiveIntSchema,
   optionalTextSchema,
   paginationSchema,
   positiveIntSchema,
-  positiveMoneySchema
+  positiveMoneySchema,
+  toDateFilterSchema
 } from './common.validator';
 
 export const createPartnerSchema = z.object({
@@ -123,6 +125,6 @@ export const cashboxTransferSchema = z.object({
 });
 
 export const statementFilterSchema = paginationSchema.extend({
-  fromDate: z.string().trim().optional(),
-  toDate: z.string().trim().optional()
+  fromDate: fromDateFilterSchema.optional(),
+  toDate: toDateFilterSchema.optional()
 });

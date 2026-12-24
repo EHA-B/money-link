@@ -9,7 +9,13 @@ import type {
   TransferType
 } from '../../shared/types/domain.types';
 import type { PaginatedResult } from '../../shared/types/envelope';
-import { applyAllowlistedSort, extractInsertId, paginateQuery, type DbOrTrx } from './base.repository';
+import {
+  applyAllowlistedSort,
+  escapeLikePattern,
+  extractInsertId,
+  paginateQuery,
+  type DbOrTrx
+} from './base.repository';
 
 interface TransferRow {
   id: number;
@@ -20,8 +26,13 @@ interface TransferRow {
   sender_partner_id: number | null;
   on_behalf_of_customer_id: number | null;
   receiver_customer_id: number | null;
+  sender_customer_name?: string | null;
+  sender_partner_name?: string | null;
+  receiver_customer_name?: string | null;
   source_currency_id: number;
   destination_currency_id: number;
+  source_currency_code?: string | null;
+  destination_currency_code?: string | null;
   source_amount: string | number;
   exchange_rate: string | number;
   destination_amount: string | number;
@@ -86,6 +97,8 @@ const SORT_COLUMNS: Readonly<Record<string, string>> = {
   sourceAmount: 'transfers.source_amount'
 };
 
+const NUMERIC_SORT_COLUMNS = new Set(['transfers.source_amount']);
+
 const mapTransfer = (r: TransferRow): TransferDto => ({
   id: r.id,
   uuid: r.uuid,
@@ -95,8 +108,13 @@ const mapTransfer = (r: TransferRow): TransferDto => ({
   senderPartnerId: r.sender_partner_id,
   onBehalfOfCustomerId: r.on_behalf_of_customer_id,
   receiverCustomerId: r.receiver_customer_id,
+  senderCustomerName: r.sender_customer_name ?? null,
+  senderPartnerName: r.sender_partner_name ?? null,
+  receiverCustomerName: r.receiver_customer_name ?? null,
   sourceCurrencyId: r.source_currency_id,
   destinationCurrencyId: r.destination_currency_id,
+  sourceCurrencyCode: r.source_currency_code ?? null,
+  destinationCurrencyCode: r.destination_currency_code ?? null,
   sourceAmount: String(r.source_amount),
   exchangeRate: String(r.exchange_rate),
   destinationAmount: String(r.destination_amount),
@@ -161,20 +179,34 @@ export class TransferRepository {
     return trx ?? this.db;
   }
 
-  async findById(id: number, trx?: DbOrTrx): Promise<TransferDto | null> {
-    const row = await this.conn(trx)<TransferRow>('transfers')
+  private baseJoinedQuery(trx?: DbOrTrx) {
+    return this.conn(trx)('transfers')
       .leftJoin('transfer_statuses', 'transfers.status_id', 'transfer_statuses.id')
+      .leftJoin('customers as sc', 'transfers.sender_customer_id', 'sc.id')
+      .leftJoin('external_partners as sp', 'transfers.sender_partner_id', 'sp.id')
+      .leftJoin('customers as rc', 'transfers.receiver_customer_id', 'rc.id')
+      .leftJoin('currencies as src_c', 'transfers.source_currency_id', 'src_c.id')
+      .leftJoin('currencies as dst_c', 'transfers.destination_currency_id', 'dst_c.id')
+      .select(
+        'transfers.*',
+        'transfer_statuses.code as status_code',
+        'sc.full_name as sender_customer_name',
+        'sp.name as sender_partner_name',
+        'rc.full_name as receiver_customer_name',
+        'src_c.code as source_currency_code',
+        'dst_c.code as destination_currency_code'
+      );
+  }
+
+  async findById(id: number, trx?: DbOrTrx): Promise<TransferDto | null> {
+    const row = (await this.baseJoinedQuery(trx)
       .where('transfers.id', id)
-      .select('transfers.*', 'transfer_statuses.code as status_code')
-      .first();
+      .first()) as TransferRow | undefined;
     return row ? mapTransfer(row) : null;
   }
 
   async listAllForReconciliation(trx?: DbOrTrx): Promise<TransferDto[]> {
-    const rows = await this.conn(trx)<TransferRow>('transfers')
-      .leftJoin('transfer_statuses', 'transfers.status_id', 'transfer_statuses.id')
-      .select('transfers.*', 'transfer_statuses.code as status_code')
-      .orderBy('transfers.id', 'asc');
+    const rows = (await this.baseJoinedQuery(trx).orderBy('transfers.id', 'asc')) as TransferRow[];
     return rows.map(mapTransfer);
   }
 
@@ -200,6 +232,7 @@ export class TransferRepository {
     },
     trx?: DbOrTrx
   ): Promise<number> {
+    const nowIso = new Date().toISOString();
     const res = await this.conn(trx)('transfers')
       .insert({
         uuid: data.uuid,
@@ -219,7 +252,9 @@ export class TransferRepository {
         status_id: data.statusId,
         notes: data.notes,
         created_by: data.createdBy,
-        sync_version: 1
+        sync_version: 1,
+        created_at: nowIso,
+        updated_at: nowIso
       })
       .returning('id');
     return extractInsertId(res);
@@ -243,7 +278,8 @@ export class TransferRepository {
         transfer_id: data.transferId,
         status_id: data.statusId,
         notes: data.notes,
-        created_by: data.createdBy
+        created_by: data.createdBy,
+        created_at: new Date().toISOString()
       })
       .returning('id');
     return extractInsertId(res);
@@ -303,7 +339,8 @@ export class TransferRepository {
         delivered_at: data.deliveredAt,
         delivered_by: data.deliveredBy,
         notes: data.notes,
-        sync_version: 1
+        sync_version: 1,
+        created_at: data.deliveredAt
       })
       .returning('id');
     return extractInsertId(res);
@@ -338,7 +375,8 @@ export class TransferRepository {
         description: data.description,
         cashbox_id: data.cashboxId,
         created_by: data.createdBy,
-        sync_version: 1
+        sync_version: 1,
+        created_at: new Date().toISOString()
       })
       .returning('id');
     return extractInsertId(res);
@@ -358,6 +396,7 @@ export class TransferRepository {
 
   async search(
     filters: {
+      query?: string;
       transferNumber?: string;
       statusCode?: string;
       transferType?: TransferType;
@@ -373,11 +412,22 @@ export class TransferRepository {
     },
     trx?: DbOrTrx
   ): Promise<PaginatedResult<TransferDto>> {
-    const q = this.conn(trx)('transfers')
-      .leftJoin('transfer_statuses', 'transfers.status_id', 'transfer_statuses.id')
-      .select('transfers.*', 'transfer_statuses.code as status_code');
+    const q = this.baseJoinedQuery(trx);
 
-    if (filters.transferNumber) q.where('transfers.transfer_number', 'like', `%${filters.transferNumber}%`);
+    if (filters.query) {
+      const pattern = `%${escapeLikePattern(filters.query)}%`;
+      q.andWhere((sub) => {
+        sub
+          .whereRaw("transfers.transfer_number LIKE ? ESCAPE '\\'", [pattern])
+          .orWhereRaw("sc.full_name LIKE ? ESCAPE '\\'", [pattern])
+          .orWhereRaw("sp.name LIKE ? ESCAPE '\\'", [pattern])
+          .orWhereRaw("rc.full_name LIKE ? ESCAPE '\\'", [pattern]);
+      });
+    }
+    if (filters.transferNumber) {
+      const pattern = `%${escapeLikePattern(filters.transferNumber)}%`;
+      q.whereRaw("transfers.transfer_number LIKE ? ESCAPE '\\'", [pattern]);
+    }
     if (filters.statusCode) q.where('transfer_statuses.code', filters.statusCode);
     if (filters.transferType) q.where('transfers.transfer_type', filters.transferType);
     if (filters.senderCustomerId) q.where('transfers.sender_customer_id', filters.senderCustomerId);
@@ -386,7 +436,15 @@ export class TransferRepository {
     if (filters.fromDate) q.where('transfers.created_at', '>=', filters.fromDate);
     if (filters.toDate) q.where('transfers.created_at', '<=', filters.toDate);
 
-    applyAllowlistedSort(q, filters.sortBy, filters.sortDir, SORT_COLUMNS, 'transfers.created_at', 'desc');
+    applyAllowlistedSort(
+      q,
+      filters.sortBy,
+      filters.sortDir,
+      SORT_COLUMNS,
+      'transfers.created_at',
+      'desc',
+      NUMERIC_SORT_COLUMNS
+    );
     return paginateQuery<TransferRow, TransferDto>(q, filters.page, filters.pageSize, mapTransfer);
   }
 }

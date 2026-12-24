@@ -28,11 +28,23 @@ const SOFT_DELETE_TABLES = [
   'partner_fee_rules'
 ];
 
+function isSqliteClient(knex: Knex): boolean {
+  return String(knex.client.config.client ?? '').toLowerCase().includes('sqlite');
+}
+
+function nowDefault(knex: Knex, sqlite: boolean) {
+  return sqlite ? knex.raw("(strftime('%Y-%m-%dT%H:%M:%fZ','now'))") : knex.fn.now();
+}
+
 /**
- * Adds PostgreSQL sync metadata columns, explicit ledger direction & reversal links,
- * idempotency keys, app settings, transactional outbox, sync state, and conflict tracking.
+ * Adds PostgreSQL sync metadata columns, explicit ledger direction (with backfill!) &
+ * unique partial reversal links, idempotency keys, app settings, transactional outbox,
+ * sync state, and conflict tracking.
  */
 export async function up(knex: Knex): Promise<void> {
+  const sqlite = isSqliteClient(knex);
+  const tsDefault = () => nowDefault(knex, sqlite);
+
   // 1. Add sync metadata columns to domain tables (non-destructive, nullable for smooth upgrades)
   for (const tableName of SYNC_METADATA_TABLES) {
     const hasUuid = await knex.schema.hasColumn(tableName, 'uuid');
@@ -56,42 +68,62 @@ export async function up(knex: Knex): Promise<void> {
     }
   }
 
-  // 2. Harden append-only ledger tables with explicit direction & reversal linkage
+  // 2. Harden append-only ledger tables with explicit direction & unique reversal linkage
   await knex.schema.alterTable('cashbox_transactions', (t) => {
     t.string('direction', 8).notNullable().defaultTo('IN').checkIn(['IN', 'OUT']);
-    t.integer('reversed_transaction_id').unsigned().nullable().references('id').inTable('cashbox_transactions');
+    t.integer('reversed_transaction_id').unsigned().nullable().references('id').inTable('cashbox_transactions').onDelete('RESTRICT');
     t.text('reversal_reason').nullable();
-    t.index(['reversed_transaction_id'], 'idx_cashbox_tx_reversed');
     t.index(['transfer_id'], 'idx_cashbox_tx_transfer');
   });
 
+  // Backfill direction for pre-existing outgoing cashbox rows
+  await knex('cashbox_transactions')
+    .whereIn('transaction_type', ['TRANSFER_OUT', 'EXPENSE', 'PARTNER_OUT'])
+    .update({ direction: 'OUT' });
+
+  await knex.raw(`
+    CREATE UNIQUE INDEX IF NOT EXISTS uq_cashbox_tx_reversed
+      ON cashbox_transactions (reversed_transaction_id)
+      WHERE reversed_transaction_id IS NOT NULL
+  `);
+
   await knex.schema.alterTable('partner_account_transactions', (t) => {
     t.string('direction', 8).notNullable().defaultTo('IN').checkIn(['IN', 'OUT']);
-    t.integer('reversed_transaction_id').unsigned().nullable().references('id').inTable('partner_account_transactions');
+    t.integer('reversed_transaction_id').unsigned().nullable().references('id').inTable('partner_account_transactions').onDelete('RESTRICT');
     t.text('reversal_reason').nullable();
-    t.index(['reversed_transaction_id'], 'idx_partner_tx_reversed');
     t.index(['transfer_id'], 'idx_partner_tx_transfer');
   });
 
-  // 3. Idempotency keys (Rule 31)
+  // Backfill direction for pre-existing outgoing partner rows
+  await knex('partner_account_transactions')
+    .whereIn('transaction_type', ['SENT_TO_PARTNER', 'EXPENSE'])
+    .update({ direction: 'OUT' });
+
+  await knex.raw(`
+    CREATE UNIQUE INDEX IF NOT EXISTS uq_partner_tx_reversed
+      ON partner_account_transactions (reversed_transaction_id)
+      WHERE reversed_transaction_id IS NOT NULL
+  `);
+
+  // 3. Idempotency keys
   await knex.schema.createTable('idempotency_keys', (t) => {
     t.increments('id').primary();
     t.string('key', 128).notNullable().unique();
     t.string('operation', 100).notNullable();
     t.string('request_hash', 64).notNullable();
     t.text('response_json').notNullable();
-    t.timestamp('created_at').notNullable().defaultTo(knex.fn.now());
+    t.timestamp('created_at').notNullable().defaultTo(tsDefault());
   });
 
-  // 4. App settings (edition mode, device_id, tenant_id, sync & backup config)
+  // 4. App settings
   await knex.schema.createTable('app_settings', (t) => {
     t.string('key', 100).primary();
     t.text('value').notNullable();
     t.text('description').nullable();
-    t.timestamp('updated_at').notNullable().defaultTo(knex.fn.now());
+    t.timestamp('updated_at').notNullable().defaultTo(tsDefault());
   });
 
-  // 5. Transactional Outbox for SQLite <-> PostgreSQL sync
+  // 5. Transactional Outbox
   await knex.schema.createTable('sync_outbox', (t) => {
     t.increments('id').primary();
     t.string('uuid', 64).notNullable().unique();
@@ -106,7 +138,7 @@ export async function up(knex: Knex): Promise<void> {
       .checkIn(['PENDING', 'IN_FLIGHT', 'SYNCED', 'CONFLICT', 'FAILED']);
     t.integer('retry_count').notNullable().defaultTo(0);
     t.text('last_error').nullable();
-    t.timestamp('created_at').notNullable().defaultTo(knex.fn.now());
+    t.timestamp('created_at').notNullable().defaultTo(tsDefault());
     t.timestamp('synced_at').nullable();
     t.index(['status', 'created_at'], 'idx_sync_outbox_status_created');
     t.index(['entity_table', 'entity_uuid'], 'idx_sync_outbox_entity');
@@ -120,7 +152,7 @@ export async function up(knex: Knex): Promise<void> {
     t.timestamp('last_pulled_at').nullable();
     t.string('last_status', 40).nullable();
     t.text('last_error').nullable();
-    t.timestamp('updated_at').notNullable().defaultTo(knex.fn.now());
+    t.timestamp('updated_at').notNullable().defaultTo(tsDefault());
   });
 
   // 7. Sync conflicts awaiting review/resolution
@@ -135,9 +167,9 @@ export async function up(knex: Knex): Promise<void> {
       .notNullable()
       .defaultTo('OPEN')
       .checkIn(['OPEN', 'RESOLVED_LOCAL', 'RESOLVED_SERVER', 'DISMISSED']);
-    t.integer('resolved_by').unsigned().nullable().references('id').inTable('users').onDelete('SET NULL');
+    t.integer('resolved_by').unsigned().nullable().references('id').inTable('users').onDelete('RESTRICT');
     t.timestamp('resolved_at').nullable();
-    t.timestamp('created_at').notNullable().defaultTo(knex.fn.now());
+    t.timestamp('created_at').notNullable().defaultTo(tsDefault());
     t.index(['resolution_status'], 'idx_sync_conflicts_status');
   });
 }
@@ -149,9 +181,11 @@ export async function down(knex: Knex): Promise<void> {
   await knex.schema.dropTableIfExists('app_settings');
   await knex.schema.dropTableIfExists('idempotency_keys');
 
+  await knex.raw('DROP INDEX IF EXISTS uq_partner_tx_reversed');
+  await knex.raw('DROP INDEX IF EXISTS uq_cashbox_tx_reversed');
+
   await knex.schema.alterTable('partner_account_transactions', (t) => {
     t.dropIndex(['transfer_id'], 'idx_partner_tx_transfer');
-    t.dropIndex(['reversed_transaction_id'], 'idx_partner_tx_reversed');
     t.dropColumn('reversal_reason');
     t.dropColumn('reversed_transaction_id');
     t.dropColumn('direction');
@@ -159,7 +193,6 @@ export async function down(knex: Knex): Promise<void> {
 
   await knex.schema.alterTable('cashbox_transactions', (t) => {
     t.dropIndex(['transfer_id'], 'idx_cashbox_tx_transfer');
-    t.dropIndex(['reversed_transaction_id'], 'idx_cashbox_tx_reversed');
     t.dropColumn('reversal_reason');
     t.dropColumn('reversed_transaction_id');
     t.dropColumn('direction');

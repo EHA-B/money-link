@@ -1,5 +1,6 @@
 import type { Knex } from 'knex';
 import type {
+  ExternalPartnerAccountSummaryDto,
   ExternalPartnerDto,
   FeeCalculationType,
   FeeType,
@@ -12,7 +13,13 @@ import type {
 } from '../../shared/types/domain.types';
 import type { PaginatedResult } from '../../shared/types/envelope';
 import { computeLedgerBalance } from '../utils/ledger';
-import { applyAllowlistedSort, extractInsertId, paginateQuery, type DbOrTrx } from './base.repository';
+import {
+  applyAllowlistedSort,
+  escapeLikePattern,
+  extractInsertId,
+  paginateQuery,
+  type DbOrTrx
+} from './base.repository';
 
 interface PartnerRow {
   id: number;
@@ -46,6 +53,7 @@ interface PartnerTxRow {
   partner_account_id: number;
   transfer_id: number | null;
   charge_id: number | null;
+  linked_cashbox_transaction_id: number | null;
   transaction_type: PartnerTransactionType;
   direction: LedgerDirection;
   amount: string | number;
@@ -98,6 +106,7 @@ const mapTx = (r: PartnerTxRow): PartnerAccountTransactionDto => ({
   partnerAccountId: r.partner_account_id,
   transferId: r.transfer_id,
   chargeId: r.charge_id,
+  linkedCashboxTransactionId: r.linked_cashbox_transaction_id ?? null,
   transactionType: r.transaction_type,
   direction: r.direction,
   amount: String(r.amount),
@@ -149,6 +158,7 @@ export class PartnerRepository {
     },
     trx?: DbOrTrx
   ): Promise<number> {
+    const nowIso = new Date().toISOString();
     const res = await this.conn(trx)('external_partners')
       .insert({
         uuid: data.uuid,
@@ -161,7 +171,9 @@ export class PartnerRepository {
         address: data.address,
         notes: data.notes,
         is_active: 1,
-        sync_version: 1
+        sync_version: 1,
+        created_at: nowIso,
+        updated_at: nowIso
       })
       .returning('id');
     return extractInsertId(res);
@@ -206,13 +218,70 @@ export class PartnerRepository {
     if (!filters.includeInactive) q.where('is_active', 1);
     if (filters.partnerType) q.where('partner_type', filters.partnerType);
     if (filters.query) {
-      const pattern = `%${filters.query}%`;
+      const pattern = `%${escapeLikePattern(filters.query)}%`;
       q.andWhere((sub) => {
-        sub.where('name', 'like', pattern).orWhere('phone', 'like', pattern).orWhere('city', 'like', pattern);
+        sub
+          .whereRaw("name LIKE ? ESCAPE '\\'", [pattern])
+          .orWhereRaw("phone LIKE ? ESCAPE '\\'", [pattern])
+          .orWhereRaw("city LIKE ? ESCAPE '\\'", [pattern]);
       });
     }
     applyAllowlistedSort(q, filters.sortBy, filters.sortDir, SORT_COLUMNS, 'name', 'asc');
     return paginateQuery<PartnerRow, ExternalPartnerDto>(q, filters.page, filters.pageSize, mapPartner);
+  }
+
+  async getAccountsSummaryByPartnerIds(
+    partnerIds: number[],
+    trx?: DbOrTrx
+  ): Promise<Map<number, ExternalPartnerAccountSummaryDto[]>> {
+    const result = new Map<number, ExternalPartnerAccountSummaryDto[]>();
+    if (partnerIds.length === 0) return result;
+
+    const accounts = await this.conn(trx)<PartnerAccountRow>('partner_accounts')
+      .leftJoin('currencies', 'partner_accounts.currency_id', 'currencies.id')
+      .whereIn('partner_accounts.partner_id', partnerIds)
+      .select(
+        'partner_accounts.*',
+        'currencies.code as currency_code',
+        'currencies.decimal_places as decimal_places'
+      )
+      .orderBy('currencies.code', 'asc');
+
+    if (accounts.length === 0) return result;
+
+    const accountIds = accounts.map((a) => a.id);
+    const txRows = await this.conn(trx)<PartnerTxRow>('partner_account_transactions')
+      .whereIn('partner_account_id', accountIds)
+      .orderBy('created_at', 'asc')
+      .orderBy('id', 'asc');
+
+    const txByAccount = new Map<number, PartnerTxRow[]>();
+    for (const tx of txRows) {
+      const list = txByAccount.get(tx.partner_account_id) ?? [];
+      list.push(tx);
+      txByAccount.set(tx.partner_account_id, list);
+    }
+
+    for (const acc of accounts) {
+      const dp = Number(acc.decimal_places ?? 2);
+      const txs = txByAccount.get(acc.id) ?? [];
+      const summary = computeLedgerBalance(
+        acc.opening_balance,
+        txs.map((t) => ({ direction: t.direction, amount: t.amount, transactionType: t.transaction_type })),
+        dp,
+        'partner'
+      );
+      const arr = result.get(acc.partner_id) ?? [];
+      arr.push({
+        accountId: acc.id,
+        currencyId: acc.currency_id,
+        currencyCode: acc.currency_code,
+        currentBalance: summary.balance
+      });
+      result.set(acc.partner_id, arr);
+    }
+
+    return result;
   }
 
   // Partner Accounts
@@ -271,6 +340,7 @@ export class PartnerRepository {
     data: { uuid: string; deviceId: string | null; partnerId: number; currencyId: number; openingBalance: string },
     trx?: DbOrTrx
   ): Promise<number> {
+    const nowIso = new Date().toISOString();
     const res = await this.conn(trx)('partner_accounts')
       .insert({
         uuid: data.uuid,
@@ -278,7 +348,8 @@ export class PartnerRepository {
         partner_id: data.partnerId,
         currency_id: data.currencyId,
         opening_balance: data.openingBalance,
-        sync_version: 1
+        sync_version: 1,
+        created_at: nowIso
       })
       .returning('id');
     return extractInsertId(res);
@@ -292,6 +363,7 @@ export class PartnerRepository {
       partnerAccountId: number;
       transferId?: number | null;
       chargeId?: number | null;
+      linkedCashboxTransactionId?: number | null;
       transactionType: PartnerTransactionType;
       direction: LedgerDirection;
       amount: string;
@@ -299,9 +371,11 @@ export class PartnerRepository {
       reversedTransactionId?: number | null;
       reversalReason?: string | null;
       createdBy: number;
+      createdAt?: string;
     },
     trx?: DbOrTrx
   ): Promise<number> {
+    const nowIso = data.createdAt ?? new Date().toISOString();
     const res = await this.conn(trx)('partner_account_transactions')
       .insert({
         uuid: data.uuid,
@@ -309,6 +383,7 @@ export class PartnerRepository {
         partner_account_id: data.partnerAccountId,
         transfer_id: data.transferId ?? null,
         charge_id: data.chargeId ?? null,
+        linked_cashbox_transaction_id: data.linkedCashboxTransactionId ?? null,
         transaction_type: data.transactionType,
         direction: data.direction,
         amount: data.amount,
@@ -316,7 +391,8 @@ export class PartnerRepository {
         reversed_transaction_id: data.reversedTransactionId ?? null,
         reversal_reason: data.reversalReason ?? null,
         created_by: data.createdBy,
-        sync_version: 1
+        sync_version: 1,
+        created_at: nowIso
       })
       .returning('id');
     return extractInsertId(res);
@@ -332,6 +408,25 @@ export class PartnerRepository {
       .where({ reversed_transaction_id: originalTxId })
       .first();
     return row ? mapTx(row) : null;
+  }
+
+  async listAllTransactions(trx?: DbOrTrx): Promise<PartnerAccountTransactionDto[]> {
+    const rows = await this.conn(trx)<PartnerTxRow>('partner_account_transactions')
+      .orderBy('id', 'asc');
+    return rows.map(mapTx);
+  }
+
+  async listTransactionsBeforeDate(
+    partnerAccountId: number,
+    beforeDateIso: string,
+    trx?: DbOrTrx
+  ): Promise<PartnerAccountTransactionDto[]> {
+    const rows = await this.conn(trx)<PartnerTxRow>('partner_account_transactions')
+      .where({ partner_account_id: partnerAccountId })
+      .andWhere('created_at', '<', beforeDateIso)
+      .orderBy('created_at', 'asc')
+      .orderBy('id', 'asc');
+    return rows.map(mapTx);
   }
 
   async listTransactionsByAccount(
@@ -361,7 +456,8 @@ export class PartnerRepository {
     const summary = computeLedgerBalance(
       account.opening_balance,
       txs.map((t) => ({ direction: t.direction, amount: t.amount, transactionType: t.transactionType })),
-      dp
+      dp,
+      'partner'
     );
     return {
       id: account.id,
@@ -391,6 +487,7 @@ export class PartnerRepository {
     },
     trx?: DbOrTrx
   ): Promise<number> {
+    const nowIso = new Date().toISOString();
     const res = await this.conn(trx)('partner_fee_rules')
       .insert({
         uuid: data.uuid,
@@ -404,7 +501,8 @@ export class PartnerRepository {
         min_amount: data.minAmount,
         max_amount: data.maxAmount,
         is_active: 1,
-        sync_version: 1
+        sync_version: 1,
+        created_at: nowIso
       })
       .returning('id');
     return extractInsertId(res);

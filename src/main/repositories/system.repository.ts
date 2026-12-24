@@ -18,6 +18,8 @@ interface NotificationRow {
 interface AuditRow {
   id: number;
   user_id: number | null;
+  username?: string | null;
+  user_full_name?: string | null;
   table_name: string;
   record_id: number | null;
   action: string;
@@ -50,6 +52,8 @@ const safeParseJson = (raw: string | null): Record<string, unknown> | null => {
 const mapAudit = (r: AuditRow): AuditLogDto => ({
   id: r.id,
   userId: r.user_id,
+  username: r.username ?? null,
+  userFullName: r.user_full_name ?? null,
   tableName: r.table_name,
   recordId: r.record_id,
   action: r.action,
@@ -84,7 +88,8 @@ export class NotificationRepository {
         notification_type: data.notificationType ?? null,
         transfer_id: data.transferId ?? null,
         shipment_id: data.shipmentId ?? null,
-        is_read: 0
+        is_read: 0,
+        created_at: new Date().toISOString()
       })
       .returning('id');
     return extractInsertId(res);
@@ -117,11 +122,19 @@ export class AuditRepository {
     filters: { tableName?: string; recordId?: number; userId?: number; action?: string; page: number; pageSize: number },
     trx?: DbOrTrx
   ): Promise<PaginatedResult<AuditLogDto>> {
-    const q = this.conn(trx)('audit_logs').orderBy('created_at', 'desc').orderBy('id', 'desc');
-    if (filters.tableName) q.where('table_name', filters.tableName);
-    if (filters.recordId) q.where('record_id', filters.recordId);
-    if (filters.userId) q.where('user_id', filters.userId);
-    if (filters.action) q.where('action', filters.action);
+    const q = this.conn(trx)('audit_logs')
+      .leftJoin('users', 'audit_logs.user_id', 'users.id')
+      .select(
+        'audit_logs.*',
+        'users.username as username',
+        'users.full_name as user_full_name'
+      )
+      .orderBy('audit_logs.created_at', 'desc')
+      .orderBy('audit_logs.id', 'desc');
+    if (filters.tableName) q.where('audit_logs.table_name', filters.tableName);
+    if (filters.recordId) q.where('audit_logs.record_id', filters.recordId);
+    if (filters.userId) q.where('audit_logs.user_id', filters.userId);
+    if (filters.action) q.where('audit_logs.action', filters.action);
     return paginateQuery<AuditRow, AuditLogDto>(q, filters.page, filters.pageSize, mapAudit);
   }
 }

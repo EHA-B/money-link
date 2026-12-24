@@ -1,0 +1,732 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+/* ==========================================================================
+   تيتشر موني · Teacher Money — Archival Petrol, Warm Sand & Burnished Bronze
+   Calibrated to WCAG 2.2 AA/AAA + SC 1.4.11 (>=3.6:1 borders) + APCA-W3
+   Single Institutional Identity · Offline Self-Hosted IBM Plex Sans Arabic
+   Zero gradients · Zero backdrop-blur · Zero rainbow top-stripes
+   ========================================================================== */
+
+:root,
+[data-theme="light"] {
+  --font-sans: 'IBM Plex Sans Arabic', 'Segoe UI', Tahoma, sans-serif;
+  --font-mono: 'IBM Plex Mono', ui-monospace, Consolas, monospace;
+
+  /* Crisp institutional corner geometry */
+  --radius-ledger: 0px;
+  --radius-control: 4px;
+  --radius-panel: 6px;
+
+  /* Surfaces — Warm Archival Sand & Alabaster (zero clinical #FFFFFF glare) */
+  --bg-canvas: #F5F1E8;
+  --bg-rail: #ECE7DC;
+  --bg-surface: #FCFBF8;
+  --bg-surface-subtle: #EFEAE0;
+  --bg-surface-hover: #E5DFD2;
+
+  /* Borders — Hairline (decorative) vs Control (WCAG 1.4.11 >= 3.0:1) */
+  --border-hairline: #DDD6C7;
+  --border-control: #8A8273; /* 3.68:1 on #FCFBF8 */
+
+  /* Typography — Deep Petrol-Charcoal Ink (AAA) */
+  --text-primary: #171C1E;   /* 16.62:1 on surface | APCA +101.7 */
+  --text-secondary: #3E464A; /*  9.31:1 on surface | APCA  +89.9 */
+  --text-muted: #5C615E;     /*  6.10:1 on surface, 5.60:1 on canvas */
+
+  /* Brand — Split Solid Fill vs Text Ink (Radix/Carbon Discipline) */
+  --brand-fill: #0C495B;       /* 9.57:1 AAA with #FCFBF8 */
+  --brand-fill-hover: #083644; /* 12.52:1 AAA with #FCFBF8 */
+  --brand-fill-fg: #FCFBF8;
+  --brand-ink: #0C495B;        /* 9.57:1 AAA on surface */
+  --brand-soft: #E2EEF2;
+  --brand-soft-border: #9BBEC9;
+  --brand-mark-ink: #0D2229;
+  --brand-mark-accent: #7A541E;
+
+  /* Burnished Bronze — restrained accent (<3% viewport area) */
+  --accent-text: #7A541E;   /* 6.52:1 AA+ text on surface */
+  --accent-seal: #9E7432;   /* 4.06:1 SC 1.4.11 rules/seals */
+  --accent-soft: #F5ECDC;
+  --badge-pill-bg: #0D2229;
+  --badge-pill-fg: #F5F1E8;
+
+  /* Semantic States — 100% WCAG AA+/AAA & APCA >= 76 */
+  --state-success: #175E38; --state-success-bg: #E6F3EB; --state-success-border: #9DCBB1;
+  --state-warning: #7D4A0A; --state-warning-bg: #FBF2DF; --state-warning-border: #DFBE7E;
+  --state-info:    #164F78; --state-info-bg:    #E6F1F8; --state-info-border:    #9EC5DE;
+  --state-danger:  #961F22; --state-danger-bg:  #FBEAEA; --state-danger-border:  #DF9F9F;
+  --state-neutral: #4B4E4C; --state-neutral-bg: #ECEAE4; --state-neutral-border: #C2BEB4;
+
+  --danger-fill: #961F22;
+  --danger-fill-hover: #7B181B;
+  --danger-fill-fg: #FAF7F2;
+
+  --scrim-bg: rgba(23, 28, 30, 0.46);
+  --shadow-popover: 0 6px 20px rgba(13, 34, 41, 0.12), 0 0 0 1px var(--border-hairline);
+
+  /* Contextual Table Density (Arabic-calibrated: 38 / 44 / 52) */
+  --row-height: 44px;
+}
+
+[data-theme="dark"] {
+  --bg-canvas: #0E1417;
+  --bg-rail: #10171A;
+  --bg-surface: #151E22;
+  --bg-surface-subtle: #1C272C;
+  --bg-surface-hover: #243238;
+
+  --border-hairline: #28363C;
+  --border-control: #6D8189; /* 4.15:1 on #151E22 */
+
+  --text-primary: #F2EEE5;   /* 14.62:1 AAA | APCA -95.2 */
+  --text-secondary: #D6D2C8; /* 11.21:1 AAA | APCA -77.7 */
+  --text-muted: #B4B5AE;     /*  8.19:1 AAA | APCA -60.3 */
+
+  --brand-fill: #125A70;       /* 7.08:1 AAA with #F7F5F0 */
+  --brand-fill-hover: #15637A; /* 6.22:1 AA+ with #F7F5F0 */
+  --brand-fill-fg: #F7F5F0;
+  --brand-ink: #82CDD9;        /* 9.42:1 AAA on #151E22 */
+  --brand-soft: #142E37;
+  --brand-soft-border: #2A5C6C;
+  --brand-mark-ink: #F2EEE5;
+  --brand-mark-accent: #D8B467;
+
+  --accent-text: #E2C07E;   /* 9.73:1 AAA */
+  --accent-seal: #C79F55;
+  --accent-soft: #2A2215;
+  --badge-pill-bg: #E5C687;
+  --badge-pill-fg: #0A1012; /* 11.64:1 AAA */
+
+  --state-success: #86DCBA; --state-success-bg: #132B21; --state-success-border: #2A634C;
+  --state-warning: #F3C776; --state-warning-bg: #2E2212; --state-warning-border: #755624;
+  --state-info:    #89CBEE; --state-info-bg:    #132736; --state-info-border:    #2A597A;
+  --state-danger:  #FCAAAA; --state-danger-bg:  #321719; --state-danger-border:  #7D3438;
+  --state-neutral: #CECBC2; --state-neutral-bg: #252624; --state-neutral-border: #4F504B;
+
+  --danger-fill: #8C2124;
+  --danger-fill-hover: #A5282C;
+  --danger-fill-fg: #FAF7F2;
+
+  --scrim-bg: rgba(4, 8, 10, 0.68);
+  --shadow-popover: 0 10px 28px rgba(0, 0, 0, 0.48), 0 0 0 1px var(--border-control);
+}
+
+/* Colorblind-Safe (Deuteranopia / Protanopia) Semantic Override — Okabe-Ito CUD */
+[data-cvd="safe"][data-theme="light"] {
+  --state-success: #0B4F7A; --state-success-bg: #E5F1F8; --state-success-border: #93C1DE;
+  --state-danger:  #9C3B00; --state-danger-bg:  #FCECE3; --state-danger-border:  #E4A885;
+  --state-warning: #6E4C00; --state-warning-bg: #FBF3DD; --state-warning-border: #DFC178;
+}
+
+[data-cvd="safe"][data-theme="dark"] {
+  --state-success: #86CCEF; --state-success-bg: #122636; --state-success-border: #295D82;
+  --state-danger:  #FBB082; --state-danger-bg:  #331C10; --state-danger-border:  #824624;
+  --state-warning: #F3CF74; --state-warning-bg: #2E2311; --state-warning-border: #735924;
+}
+
+/* Density modes (saved in localStorage) */
+[data-density="compact"]     { --row-height: 38px; }
+[data-density="standard"]    { --row-height: 44px; }
+[data-density="comfortable"] { --row-height: 52px; }
+
+/* ---------- Base & Arabic RTL Typography Discipline ---------- */
+@layer base {
+  html,
+  body,
+  #root {
+    height: 100%;
+    margin: 0;
+    background-color: var(--bg-canvas);
+    color: var(--text-primary);
+    font-family: var(--font-sans);
+    font-size: 14px;
+    line-height: 1.6;
+    font-synthesis-weight: none;
+    font-synthesis-style: none;
+  }
+
+  [dir="rtl"] {
+    letter-spacing: 0;
+  }
+
+  [dir="rtl"] :not(.tm-latin-track):not(.tm-code):not(.tm-lockup-en):not(.tm-splash-en) {
+    letter-spacing: 0;
+  }
+
+  h1, h2, h3, h4, h5, h6 {
+    text-transform: none;
+  }
+}
+
+/* ---------- Editorial Institutional Components ---------- */
+@layer components {
+  .tm-amount {
+    font-family: var(--font-sans);
+    font-variant-numeric: tabular-nums lining-nums slashed-zero;
+    font-feature-settings: "tnum" 1, "lnum" 1, "zero" 1;
+    direction: ltr;
+    unicode-bidi: isolate;
+    display: inline-block;
+    color: var(--text-primary);
+  }
+
+  .tm-code {
+    font-family: var(--font-mono);
+    font-variant-numeric: tabular-nums slashed-zero;
+    font-feature-settings: "tnum" 1, "zero" 1;
+    direction: ltr;
+    unicode-bidi: isolate;
+  }
+
+  .tm-latin-track {
+    letter-spacing: 0.12em;
+    direction: ltr;
+    unicode-bidi: isolate;
+  }
+
+  .tm-sheet {
+    background-color: var(--bg-surface);
+    border: 1px solid var(--border-hairline);
+    border-radius: var(--radius-panel);
+  }
+
+  .tm-verdict-strip {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(210px, 1fr));
+    background-color: var(--bg-surface);
+    border-top: 2px solid var(--text-primary);
+    border-bottom: 1px solid var(--border-hairline);
+    border-inline: 1px solid var(--border-hairline);
+    border-radius: 0 0 var(--radius-panel) var(--radius-panel);
+  }
+
+  .tm-verdict-cell {
+    padding: 16px 20px;
+    border-inline-end: 1px solid var(--border-hairline);
+    transition: background-color 100ms ease;
+  }
+
+  .tm-verdict-cell:last-child {
+    border-inline-end: none;
+  }
+
+  .tm-input {
+    background-color: var(--bg-surface);
+    border: 1px solid var(--border-control);
+    border-radius: var(--radius-control);
+    color: var(--text-primary);
+    min-height: 40px;
+    padding: 0 11px;
+    font-size: 14px;
+    line-height: 1.4;
+    transition: border-color 100ms ease;
+  }
+
+  .tm-input:focus-visible,
+  .tm-input:focus {
+    outline: 2px solid var(--brand-fill);
+    outline-offset: -1px;
+    border-color: var(--brand-fill);
+  }
+
+  .tm-input:disabled {
+    background-color: var(--bg-surface-subtle);
+    color: var(--text-muted);
+    cursor: not-allowed;
+  }
+
+  .tm-btn-primary {
+    background-color: var(--brand-fill);
+    color: var(--brand-fill-fg);
+    border: 1px solid var(--brand-fill);
+    border-radius: var(--radius-control);
+    min-height: 40px;
+    padding: 0 16px;
+    font-size: 13px;
+    font-weight: 600;
+    cursor: pointer;
+    transition: background-color 100ms ease;
+  }
+
+  .tm-btn-primary:hover:not(:disabled) {
+    background-color: var(--brand-fill-hover);
+  }
+
+  .tm-btn-primary:focus-visible {
+    outline: 2px solid var(--accent-seal);
+    outline-offset: 2px;
+  }
+
+  .tm-btn-primary:disabled {
+    opacity: 0.55;
+    cursor: not-allowed;
+  }
+
+  .tm-btn-secondary {
+    background-color: var(--bg-surface);
+    color: var(--text-primary);
+    border: 1px solid var(--border-control);
+    border-radius: var(--radius-control);
+    min-height: 40px;
+    padding: 0 14px;
+    font-size: 13px;
+    font-weight: 500;
+    cursor: pointer;
+    transition: background-color 100ms ease;
+  }
+
+  .tm-btn-secondary:hover:not(:disabled) {
+    background-color: var(--bg-surface-hover);
+  }
+
+  .tm-btn-secondary:focus-visible {
+    outline: 2px solid var(--brand-fill);
+    outline-offset: 1px;
+  }
+
+  .tm-btn-danger {
+    background-color: var(--danger-fill);
+    color: var(--danger-fill-fg);
+    border: 1px solid var(--danger-fill);
+    border-radius: var(--radius-control);
+    min-height: 40px;
+    padding: 0 16px;
+    font-size: 13px;
+    font-weight: 600;
+    cursor: pointer;
+    transition: background-color 100ms ease;
+  }
+
+  .tm-btn-danger:hover:not(:disabled) {
+    background-color: var(--danger-fill-hover);
+  }
+
+  .tm-table-row {
+    height: var(--row-height);
+    border-bottom: 1px solid var(--border-hairline);
+    transition: background-color 90ms ease;
+  }
+
+  .tm-table-row:hover {
+    background-color: var(--bg-surface-hover);
+  }
+
+  .tm-table-row:last-child {
+    border-bottom: none;
+  }
+
+  /* Teacher Money Canonical Bilingual Lockup (Kashida-Balanced, Zero Crowding) */
+  .tm-lockup {
+    display: inline-flex;
+    align-items: center;
+    gap: 14px;
+    user-select: none;
+  }
+
+  .tm-lockup--horizontal {
+    gap: 16px;
+  }
+
+  .tm-lockup-stack {
+    display: inline-grid;
+    grid-template-columns: max-content;
+    row-gap: 6px;
+    align-items: center;
+    width: max-content;
+  }
+
+  .tm-lockup-stack--lg {
+    row-gap: 7px;
+  }
+
+  .tm-lockup-ar {
+    font-size: 18px;
+    font-weight: 700;
+    line-height: 1.25;
+    letter-spacing: 0;
+    color: var(--text-primary);
+    white-space: nowrap;
+    text-align: center;
+  }
+
+  .tm-lockup-ar--lg {
+    font-size: 20px;
+  }
+
+  .tm-lockup-en {
+    font-family: var(--font-mono);
+    font-size: 9px;
+    font-weight: 600;
+    line-height: 1.2;
+    letter-spacing: 0.1524em;
+    margin-right: -0.1524em;
+    color: var(--text-muted);
+    text-transform: uppercase;
+    direction: ltr;
+    unicode-bidi: isolate;
+    white-space: nowrap;
+    text-align: center;
+    border-top: 1px solid rgba(138, 130, 115, 0.45);
+    padding-top: 5px;
+  }
+
+  .tm-lockup-en--lg {
+    font-size: 9.5px;
+    letter-spacing: 0.1948em;
+    margin-right: -0.1948em;
+    padding-top: 5px;
+  }
+
+  /* ======================================================================
+     Entry Splash Screen — Precision Geometric Seal Assembly
+     Deep Archival Petrol (#0D2229) · Alabaster (#F5F1E8) · Bronze (#D8B467)
+     ====================================================================== */
+  .tm-splash {
+    position: fixed;
+    inset: 0;
+    z-index: 100;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    background-color: #0D2229;
+    color: #F5F1E8;
+    cursor: pointer;
+    user-select: none;
+    overflow: hidden;
+    opacity: 1;
+    transition: opacity 460ms cubic-bezier(0.22, 1, 0.36, 1);
+  }
+
+  .tm-splash--exit {
+    opacity: 0;
+    pointer-events: none;
+  }
+
+  .tm-splash-grid {
+    position: absolute;
+    inset: 0;
+    pointer-events: none;
+    background-image:
+      linear-gradient(to right, rgba(216, 180, 103, 0.045) 1px, transparent 1px),
+      linear-gradient(to bottom, rgba(216, 180, 103, 0.045) 1px, transparent 1px);
+    background-size: 56px 56px;
+    opacity: 0;
+    animation: tmFadeSoft 900ms ease-out 100ms forwards;
+  }
+
+  .tm-splash-corner {
+    position: absolute;
+    width: 18px;
+    height: 18px;
+    border-color: rgba(216, 180, 103, 0.42);
+    border-style: solid;
+    border-width: 0;
+    pointer-events: none;
+    opacity: 0;
+    animation: tmFadeSoft 500ms ease-out 180ms forwards;
+  }
+  .tm-splash-corner--tr { top: 28px; right: 28px; border-top-width: 1px; border-right-width: 1px; }
+  .tm-splash-corner--tl { top: 28px; left: 28px; border-top-width: 1px; border-left-width: 1px; }
+  .tm-splash-corner--br { bottom: 28px; right: 28px; border-bottom-width: 1px; border-right-width: 1px; }
+  .tm-splash-corner--bl { bottom: 28px; left: 28px; border-bottom-width: 1px; border-left-width: 1px; }
+
+  .tm-splash-stage {
+    position: relative;
+    z-index: 2;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    padding: 0 24px;
+  }
+
+  .tm-splash-seal-wrap {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    padding: 8px;
+  }
+
+  .tm-splash-svg {
+    display: block;
+    overflow: visible;
+  }
+
+  .tm-draw-frame {
+    stroke-dasharray: 140;
+    stroke-dashoffset: 140;
+    animation: tmStrokeDraw 650ms cubic-bezier(0.22, 1, 0.36, 1) 40ms forwards;
+  }
+
+  .tm-draw-axis {
+    stroke-dasharray: 38;
+    stroke-dashoffset: 38;
+    animation: tmStrokeDraw 500ms cubic-bezier(0.22, 1, 0.36, 1) 180ms forwards;
+  }
+
+  .tm-draw-ticks {
+    opacity: 0;
+    animation: tmFadeSoft 360ms ease-out 420ms forwards;
+  }
+
+  .tm-seal-beam {
+    stroke-dasharray: 108;
+    stroke-dashoffset: 108;
+    fill-opacity: 0;
+    transform-origin: 16px 4px;
+    animation:
+      tmStrokeDraw 620ms cubic-bezier(0.22, 1, 0.36, 1) 240ms forwards,
+      tmFillIn 360ms ease-out 760ms forwards;
+  }
+
+  .tm-seal-cradle {
+    stroke-dasharray: 112;
+    stroke-dashoffset: 112;
+    fill-opacity: 0;
+    animation:
+      tmStrokeDraw 620ms cubic-bezier(0.22, 1, 0.36, 1) 460ms forwards,
+      tmFillIn 360ms ease-out 900ms forwards;
+  }
+
+  .tm-seal-dot {
+    opacity: 0;
+    transform-box: fill-box;
+    transform-origin: center;
+    transform: scale(0.15);
+  }
+  .tm-seal-dot--1 {
+    animation: tmDotStamp 320ms cubic-bezier(0.16, 1, 0.3, 1) 960ms forwards;
+  }
+  .tm-seal-dot--2 {
+    animation: tmDotStamp 320ms cubic-bezier(0.16, 1, 0.3, 1) 1080ms forwards;
+  }
+
+  .tm-splash-rule {
+    width: 224px;
+    height: 1px;
+    margin-top: 26px;
+    background-color: rgba(216, 180, 103, 0.55);
+    transform: scaleX(0);
+    transform-origin: center;
+    animation: tmRuleExpand 560ms cubic-bezier(0.22, 1, 0.36, 1) 1180ms forwards;
+  }
+
+  .tm-splash-wordmark {
+    margin-top: 20px;
+    display: inline-grid;
+    grid-template-columns: max-content;
+    row-gap: 10px;
+    justify-items: center;
+    text-align: center;
+  }
+
+  .tm-splash-ar {
+    font-size: 36px;
+    font-weight: 700;
+    line-height: 1.28;
+    letter-spacing: 0;
+    color: #F5F1E8;
+    white-space: nowrap;
+    opacity: 0;
+    transform: translateY(10px);
+    animation: tmSlideUp 580ms cubic-bezier(0.22, 1, 0.36, 1) 1320ms forwards;
+  }
+
+  .tm-splash-en {
+    font-family: var(--font-mono);
+    font-size: 15px;
+    font-weight: 500;
+    line-height: 1.25;
+    letter-spacing: 0.3128em;
+    margin-right: -0.3128em;
+    color: #D8B467;
+    text-transform: uppercase;
+    direction: ltr;
+    unicode-bidi: isolate;
+    white-space: nowrap;
+    opacity: 0;
+    transform: translateY(8px);
+    animation: tmSlideUp 520ms cubic-bezier(0.22, 1, 0.36, 1) 1500ms forwards;
+  }
+
+  .tm-splash-signature {
+    margin-top: 28px;
+    display: inline-flex;
+    align-items: center;
+    gap: 10px;
+    opacity: 0;
+    transform: translateY(6px);
+    animation: tmSlideUp 560ms cubic-bezier(0.22, 1, 0.36, 1) 1740ms forwards;
+  }
+
+  .tm-splash-sig-dot {
+    width: 3.5px;
+    height: 3.5px;
+    background-color: #D8B467;
+    flex-shrink: 0;
+  }
+
+  .tm-splash-sig-line {
+    width: 24px;
+    height: 1px;
+    background-color: rgba(216, 180, 103, 0.42);
+    flex-shrink: 0;
+  }
+
+  .tm-splash-sig-text {
+    font-size: 13.5px;
+    font-weight: 500;
+    letter-spacing: 0;
+    color: #E2C07E;
+    white-space: nowrap;
+  }
+
+  .tm-splash-footer {
+    position: absolute;
+    bottom: 30px;
+    inset-inline: 0;
+    z-index: 2;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 12px;
+  }
+
+  .tm-splash-track {
+    width: 148px;
+    height: 1px;
+    background-color: rgba(245, 241, 232, 0.14);
+    overflow: hidden;
+  }
+
+  .tm-splash-progress {
+    width: 100%;
+    height: 100%;
+    background-color: #D8B467;
+    transform-origin: center;
+    transform: scaleX(0);
+    animation: tmRuleExpand 3050ms cubic-bezier(0.22, 1, 0.36, 1) 80ms forwards;
+  }
+
+  .tm-splash-skip {
+    background: transparent;
+    border: 1px solid rgba(245, 241, 232, 0.22);
+    border-radius: 4px;
+    color: rgba(245, 241, 232, 0.72);
+    font-size: 12px;
+    font-weight: 500;
+    padding: 4px 14px;
+    cursor: pointer;
+    transition: color 150ms ease, border-color 150ms ease;
+  }
+
+  .tm-splash-skip:hover {
+    color: #F5F1E8;
+    border-color: #D8B467;
+  }
+
+  @keyframes tmStrokeDraw {
+    to { stroke-dashoffset: 0; }
+  }
+
+  @keyframes tmFillIn {
+    to { fill-opacity: 1; }
+  }
+
+  @keyframes tmDotStamp {
+    to { opacity: 1; transform: scale(1); }
+  }
+
+  @keyframes tmRuleExpand {
+    to { transform: scaleX(1); }
+  }
+
+  @keyframes tmSlideUp {
+    to { opacity: 1; transform: translateY(0); }
+  }
+
+  @keyframes tmFadeSoft {
+    to { opacity: 1; }
+  }
+
+  @media (prefers-reduced-motion: reduce) {
+    .tm-splash-grid,
+    .tm-splash-corner,
+    .tm-draw-frame,
+    .tm-draw-axis,
+    .tm-draw-ticks,
+    .tm-seal-beam,
+    .tm-seal-cradle,
+    .tm-seal-dot,
+    .tm-splash-rule,
+    .tm-splash-ar,
+    .tm-splash-en,
+    .tm-splash-signature,
+    .tm-splash-progress {
+      animation: none !important;
+      opacity: 1 !important;
+      stroke-dashoffset: 0 !important;
+      fill-opacity: 1 !important;
+      transform: none !important;
+    }
+  }
+}
+
+/* Subtle Desktop Scrollbars */
+::-webkit-scrollbar {
+  width: 7px;
+  height: 7px;
+}
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+::-webkit-scrollbar-thumb {
+  background: var(--border-hairline);
+  border-radius: 999px;
+}
+::-webkit-scrollbar-thumb:hover {
+  background: var(--border-control);
+}
+
+/* 80mm Thermal ESC/POS Monochrome Receipt Print Standard (203 DPI safe) */
+@media print {
+  @page {
+    size: 80mm auto;
+    margin: 2mm 3mm;
+  }
+  body * {
+    visibility: hidden !important;
+  }
+  #printable-receipt,
+  #printable-receipt * {
+    visibility: visible !important;
+  }
+  #printable-receipt {
+    position: fixed !important;
+    inset-block-start: 0 !important;
+    inset-inline: 0 !important;
+    width: 72mm !important;
+    max-width: 72mm !important;
+    margin: 0 auto !important;
+    padding: 2mm !important;
+    background: #FFFFFF !important;
+    color: #000000 !important;
+    border: none !important;
+    box-shadow: none !important;
+    -webkit-print-color-adjust: exact;
+    print-color-adjust: exact;
+  }
+  #printable-receipt * {
+    color: #000000 !important;
+    border-color: #000000 !important;
+    background: transparent !important;
+  }
+  #printable-receipt .tm-print-logo {
+    --brand-mark-ink: #000000;
+    --brand-mark-accent: #000000;
+    width: 12mm !important;
+    height: 12mm !important;
+  }
+}

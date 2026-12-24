@@ -1,5 +1,4 @@
 import type { Knex } from 'knex';
-import Decimal from 'decimal.js';
 import { AppError } from '../../shared/errors';
 import type { CashboxDto, CashboxTransactionDto } from '../../shared/types/domain.types';
 import { AuditService } from '../audit/audit.service';
@@ -9,8 +8,15 @@ import { withWriteTransaction } from '../db/dialect';
 import { CashboxRepository } from '../repositories/cashbox.repository';
 import { ReferenceRepository } from '../repositories/reference.repository';
 import { runIdempotent } from '../utils/idempotency';
-import { oppositeDirection, resolveCashboxDirection } from '../utils/ledger';
-import { compareMoney, toDecimal, toStorageString } from '../utils/money';
+import { computeLedgerBalance, oppositeDirection, resolveCashboxDirection } from '../utils/ledger';
+import {
+  compareMoney,
+  MoneyDecimal,
+  toDecimal,
+  toNonNegativeStorageString,
+  toPositiveStorageString,
+  toStorageString
+} from '../utils/money';
 import { generateUuid } from '../utils/uuid';
 import {
   cashboxTransferSchema,
@@ -24,7 +30,12 @@ import { SyncOutboxService } from './sync/syncOutbox.service';
 
 export interface CashboxStatementDto {
   cashbox: CashboxDto;
+  openingBalanceBeforeFromDate: string;
   entries: CashboxTransactionDto[];
+  total: number;
+  page: number;
+  pageSize: number;
+  totalPages: number;
 }
 
 export class CashboxService {
@@ -51,7 +62,7 @@ export class CashboxService {
 
       const uuid = generateUuid();
       const deviceId = await this.refRepo.getSetting('device_id', trx);
-      const openingStr = toStorageString(parsed.openingBalance, currency.decimalPlaces);
+      const openingStr = toNonNegativeStorageString(parsed.openingBalance, currency.decimalPlaces, 'openingBalance');
 
       const id = await this.cashboxRepo.insert(
         {
@@ -64,7 +75,7 @@ export class CashboxService {
         trx
       );
 
-      // Record opening balance row in append-only ledger for audit completeness
+      // Single source of truth: record OPENING_BALANCE ledger row if > 0
       if (compareMoney(openingStr, 0) > 0) {
         await this.cashboxRepo.insertTransaction(
           {
@@ -172,12 +183,15 @@ export class CashboxService {
     }
 
     return withWriteTransaction(this.db, async (trx) => {
+      const tenantId = await this.refRepo.getSetting('tenant_id', trx);
       return runIdempotent(
         trx,
         {
           key: parsed.idempotencyKey,
           operation: 'CASHBOX_RECORD_MOVEMENT',
-          requestPayload: parsed
+          requestPayload: parsed,
+          userId: user.id,
+          tenantId
         },
         async () => {
           const raw = await this.cashboxRepo.findRawById(parsed.cashboxId, trx);
@@ -186,9 +200,8 @@ export class CashboxService {
 
           const dp = Number(raw.decimal_places ?? 2);
           const direction = resolveCashboxDirection(parsed.transactionType, parsed.direction);
-          const amountStr = toStorageString(parsed.amount, dp);
+          const amountStr = toPositiveStorageString(parsed.amount, dp, 'amount');
 
-          // Rule 38: Check balance inside the serialized write transaction before any outflow
           if (direction === 'OUT') {
             const current = await this.cashboxRepo.hydrateDto(raw, trx);
             if (compareMoney(current.currentBalance, amountStr) < 0) {
@@ -251,12 +264,15 @@ export class CashboxService {
     const parsed = cashboxTransferSchema.parse(input);
 
     return withWriteTransaction(this.db, async (trx) => {
+      const tenantId = await this.refRepo.getSetting('tenant_id', trx);
       return runIdempotent(
         trx,
         {
           key: parsed.idempotencyKey,
           operation: 'CASHBOX_TRANSFER',
-          requestPayload: parsed
+          requestPayload: parsed,
+          userId: user.id,
+          tenantId
         },
         async () => {
           const fromRaw = await this.cashboxRepo.findRawById(parsed.fromCashboxId, trx);
@@ -270,7 +286,7 @@ export class CashboxService {
           }
 
           const dp = Number(fromRaw.decimal_places ?? 2);
-          const amountStr = toStorageString(parsed.amount, dp);
+          const amountStr = toPositiveStorageString(parsed.amount, dp, 'amount');
           const fromBefore = await this.cashboxRepo.hydrateDto(fromRaw, trx);
           if (compareMoney(fromBefore.currentBalance, amountStr) < 0) {
             throw new AppError('INSUFFICIENT_CASHBOX_BALANCE', 'Insufficient balance in source cashbox', {
@@ -280,6 +296,7 @@ export class CashboxService {
           }
 
           const deviceId = await this.refRepo.getSetting('device_id', trx);
+          const transferGroupId = generateUuid();
           const outUuid = generateUuid();
           const inUuid = generateUuid();
           const note = parsed.description ?? `Internal transfer ${fromRaw.name} -> ${toRaw.name}`;
@@ -289,6 +306,7 @@ export class CashboxService {
               uuid: outUuid,
               deviceId,
               cashboxId: parsed.fromCashboxId,
+              transferGroupId,
               transactionType: 'TRANSFER_OUT',
               direction: 'OUT',
               amount: amountStr,
@@ -302,6 +320,7 @@ export class CashboxService {
               uuid: inUuid,
               deviceId,
               cashboxId: parsed.toCashboxId,
+              transferGroupId,
               transactionType: 'TRANSFER_IN',
               direction: 'IN',
               amount: amountStr,
@@ -355,20 +374,29 @@ export class CashboxService {
   }
 
   /**
-   * Append-only reversal (Rule 8 & 9): never edits or deletes the original ledger row.
+   * Append-only reversal:
+   * - Never reverses a transfer/charge/partner-linked row standalone (must cancel/reverse the parent document).
+   * - Reversing one leg of an internal cashbox transfer atomically reverses BOTH legs.
    */
-  async reverseMovement(input: unknown): Promise<{ reversal: CashboxTransactionDto; cashbox: CashboxDto }> {
+  async reverseMovement(input: unknown): Promise<{
+    reversal: CashboxTransactionDto;
+    pairedReversal?: CashboxTransactionDto;
+    cashbox: CashboxDto;
+  }> {
     const user = this.session.requireCurrentUser();
     this.authz.requirePermission(user, 'CASHBOX_TRANSACTION_CREATE');
     const parsed = reverseMovementSchema.parse(input);
 
     return withWriteTransaction(this.db, async (trx) => {
+      const tenantId = await this.refRepo.getSetting('tenant_id', trx);
       return runIdempotent(
         trx,
         {
           key: parsed.idempotencyKey,
           operation: 'CASHBOX_REVERSE_MOVEMENT',
-          requestPayload: parsed
+          requestPayload: parsed,
+          userId: user.id,
+          tenantId
         },
         async () => {
           const original = await this.cashboxRepo.findTransactionById(parsed.transactionId, trx);
@@ -380,11 +408,99 @@ export class CashboxService {
             throw new AppError('VALIDATION_ERROR', 'Opening balance cannot be reversed directly');
           }
 
+          if (original.transferId != null || original.chargeId != null || original.partnerId != null) {
+            throw new AppError(
+              'VALIDATION_ERROR',
+              'Cannot reverse a cashbox entry linked to a transfer, charge, or partner directly; cancel/reverse the source operation instead'
+            );
+          }
+
           const existingReversal = await this.cashboxRepo.findReversalForTransaction(original.id, trx);
           if (existingReversal) {
             throw new AppError('ALREADY_REVERSED', 'This cashbox transaction has already been reversed');
           }
 
+          const deviceId = await this.refRepo.getSetting('device_id', trx);
+
+          // Handle dual-leg internal cashbox transfer reversal atomically
+          if (original.transferGroupId) {
+            const groupTxs = await this.cashboxRepo.listTransactionsByTransferGroup(original.transferGroupId, trx);
+            const originalLegs = groupTxs.filter((t) => t.transactionType !== 'REVERSAL');
+            if (originalLegs.length !== 2) {
+              throw new AppError('VALIDATION_ERROR', 'Internal cashbox transfer group is incomplete and cannot be reversed automatically');
+            }
+            for (const leg of originalLegs) {
+              const alreadyRev = await this.cashboxRepo.findReversalForTransaction(leg.id, trx);
+              if (alreadyRev) {
+                throw new AppError('ALREADY_REVERSED', 'This internal cashbox transfer has already been reversed');
+              }
+            }
+            // Check balance for every OUT reversal leg before writing either
+            for (const leg of originalLegs) {
+              const revDir = oppositeDirection(leg.direction);
+              if (revDir === 'OUT') {
+                const legRaw = await this.cashboxRepo.findRawById(leg.cashboxId, trx);
+                if (!legRaw) throw new AppError('CASHBOX_NOT_FOUND', 'Cashbox not found');
+                const legDto = await this.cashboxRepo.hydrateDto(legRaw, trx);
+                if (compareMoney(legDto.currentBalance, leg.amount) < 0) {
+                  throw new AppError(
+                    'INSUFFICIENT_CASHBOX_BALANCE',
+                    `Insufficient balance in cashbox "${legRaw.name}" to reverse internal transfer`
+                  );
+                }
+              }
+            }
+
+            let primaryReversal: CashboxTransactionDto | null = null;
+            let pairedReversal: CashboxTransactionDto | undefined;
+            for (const leg of originalLegs) {
+              const revUuid = generateUuid();
+              const revDir = oppositeDirection(leg.direction);
+              const revId = await this.cashboxRepo.insertTransaction(
+                {
+                  uuid: revUuid,
+                  deviceId,
+                  cashboxId: leg.cashboxId,
+                  transferGroupId: leg.transferGroupId,
+                  transactionType: 'REVERSAL',
+                  direction: revDir,
+                  amount: leg.amount,
+                  description: `Reversal of internal transfer TX #${leg.id}: ${parsed.reason}`,
+                  reversedTransactionId: leg.id,
+                  reversalReason: parsed.reason,
+                  createdBy: user.id
+                },
+                trx
+              );
+              const revDto = await this.cashboxRepo.findTransactionById(revId, trx);
+              if (!revDto) throw new AppError('INTERNAL_ERROR', 'Failed to load reversal transaction');
+
+              await this.audit.record(trx, {
+                userId: user.id,
+                tableName: 'cashbox_transactions',
+                recordId: revId,
+                action: 'REVERSAL',
+                oldValues: leg,
+                newValues: revDto
+              });
+              await this.syncOutbox.enqueue(trx, {
+                entityTable: 'cashbox_transactions',
+                entityUuid: revUuid,
+                operation: 'CREATE',
+                payload: revDto as unknown as Record<string, unknown>
+              });
+
+              if (leg.id === original.id) primaryReversal = revDto;
+              else pairedReversal = revDto;
+            }
+
+            const raw = await this.cashboxRepo.findRawById(original.cashboxId, trx);
+            if (!raw) throw new AppError('CASHBOX_NOT_FOUND', 'Cashbox not found');
+            const cashbox = await this.cashboxRepo.hydrateDto(raw, trx);
+            return { reversal: primaryReversal!, pairedReversal, cashbox };
+          }
+
+          // Standalone cashbox movement reversal
           const raw = await this.cashboxRepo.findRawById(original.cashboxId, trx);
           if (!raw) throw new AppError('CASHBOX_NOT_FOUND', 'Cashbox not found');
 
@@ -399,16 +515,15 @@ export class CashboxService {
             }
           }
 
-          const deviceId = await this.refRepo.getSetting('device_id', trx);
           const revUuid = generateUuid();
           const revId = await this.cashboxRepo.insertTransaction(
             {
               uuid: revUuid,
               deviceId,
               cashboxId: original.cashboxId,
-              transferId: original.transferId,
-              chargeId: original.chargeId,
-              partnerId: original.partnerId,
+              transferId: null,
+              chargeId: null,
+              partnerId: null,
               transactionType: 'REVERSAL',
               direction: revDirection,
               amount: original.amount,
@@ -454,26 +569,80 @@ export class CashboxService {
     const raw = await this.cashboxRepo.findRawById(cashboxId);
     if (!raw) throw new AppError('CASHBOX_NOT_FOUND', 'Cashbox not found');
     const dp = Number(raw.decimal_places ?? 2);
-    const txs = await this.cashboxRepo.listTransactionsByCashbox(cashboxId, {
-      fromDate: filters.fromDate,
-      toDate: filters.toDate
+
+    const allTxs = await this.cashboxRepo.listTransactionsByCashbox(cashboxId);
+    const hasOpeningRow = allTxs.some((t) => t.transactionType === 'OPENING_BALANCE');
+
+    let openingBeforeFromDate: string;
+    if (filters.fromDate) {
+      const priorTxs = allTxs.filter((t) => t.createdAt < filters.fromDate!);
+      if (priorTxs.length > 0) {
+        openingBeforeFromDate = computeLedgerBalance(
+          hasOpeningRow ? 0 : raw.opening_balance,
+          priorTxs.map((t) => ({ direction: t.direction, amount: t.amount, transactionType: t.transactionType })),
+          dp,
+          'cashbox'
+        ).balance;
+      } else {
+        openingBeforeFromDate = hasOpeningRow ? toStorageString(0, dp) : toStorageString(raw.opening_balance, dp);
+      }
+    } else {
+      openingBeforeFromDate = hasOpeningRow ? toStorageString(0, dp) : toStorageString(raw.opening_balance, dp);
+    }
+
+    const filteredTxs = allTxs.filter((t) => {
+      if (filters.fromDate && t.createdAt < filters.fromDate) return false;
+      if (filters.toDate && t.createdAt > filters.toDate) return false;
+      return true;
     });
 
-    let running = toDecimal(raw.opening_balance);
-    const entries = txs.map((t) => {
-      if (t.transactionType !== 'OPENING_BALANCE') {
-        const amt = toDecimal(t.amount);
+    let running = toDecimal(openingBeforeFromDate);
+    const withRunning = filteredTxs.map((t) => {
+      const amt = toDecimal(t.amount);
+      if (t.transactionType === 'OPENING_BALANCE') {
         running = t.direction === 'IN' ? running.plus(amt) : running.minus(amt);
       } else {
-        running = new Decimal(t.amount);
+        running = t.direction === 'IN' ? running.plus(amt) : running.minus(amt);
       }
       return {
         ...t,
-        runningBalance: toStorageString(running, dp)
+        runningBalance: toStorageString(running.isZero() ? new MoneyDecimal(0) : running, dp)
       };
     });
 
+    // Apply allowlisted sorting AFTER chronological runningBalance calculation
+    const sortDir = filters.sortDir === 'desc' ? -1 : 1;
+    const sorted = [...withRunning].sort((a, b) => {
+      switch (filters.sortBy) {
+        case 'amount':
+          return compareMoney(a.amount, b.amount) * sortDir;
+        case 'id':
+          return (a.id - b.id) * sortDir;
+        case 'createdAt':
+        default: {
+          if (a.createdAt < b.createdAt) return -1 * sortDir;
+          if (a.createdAt > b.createdAt) return 1 * sortDir;
+          return (a.id - b.id) * sortDir;
+        }
+      }
+    });
+
+    const total = sorted.length;
+    const safePage = Math.max(1, filters.page);
+    const safePageSize = Math.min(200, Math.max(1, filters.pageSize));
+    const totalPages = Math.max(1, Math.ceil(total / safePageSize));
+    const offset = (safePage - 1) * safePageSize;
+    const entries = sorted.slice(offset, offset + safePageSize);
+
     const cashbox = await this.cashboxRepo.hydrateDto(raw);
-    return { cashbox, entries };
+    return {
+      cashbox,
+      openingBalanceBeforeFromDate: openingBeforeFromDate,
+      entries,
+      total,
+      page: safePage,
+      pageSize: safePageSize,
+      totalPages
+    };
   }
 }

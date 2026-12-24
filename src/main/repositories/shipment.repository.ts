@@ -1,7 +1,13 @@
 import type { Knex } from 'knex';
 import type { ShipmentDto, ShipmentStatusHistoryDto } from '../../shared/types/domain.types';
 import type { PaginatedResult } from '../../shared/types/envelope';
-import { applyAllowlistedSort, extractInsertId, paginateQuery, type DbOrTrx } from './base.repository';
+import {
+  applyAllowlistedSort,
+  escapeLikePattern,
+  extractInsertId,
+  paginateQuery,
+  type DbOrTrx
+} from './base.repository';
 
 interface ShipmentRow {
   id: number;
@@ -11,6 +17,10 @@ interface ShipmentRow {
   sender_partner_id: number | null;
   receiver_customer_id: number | null;
   external_partner_id: number | null;
+  sender_customer_name?: string | null;
+  sender_partner_name?: string | null;
+  receiver_customer_name?: string | null;
+  external_partner_name?: string | null;
   origin: string | null;
   destination: string | null;
   description: string | null;
@@ -18,6 +28,7 @@ interface ShipmentRow {
   quantity: number;
   shipping_fee: string | number;
   currency_id: number | null;
+  currency_code?: string | null;
   status_id: number;
   status_code?: string;
   transfer_id: number | null;
@@ -52,6 +63,10 @@ const mapShipment = (r: ShipmentRow): ShipmentDto => ({
   senderPartnerId: r.sender_partner_id,
   receiverCustomerId: r.receiver_customer_id,
   externalPartnerId: r.external_partner_id,
+  senderCustomerName: r.sender_customer_name ?? null,
+  senderPartnerName: r.sender_partner_name ?? null,
+  receiverCustomerName: r.receiver_customer_name ?? null,
+  externalPartnerName: r.external_partner_name ?? null,
   origin: r.origin,
   destination: r.destination,
   description: r.description,
@@ -59,6 +74,7 @@ const mapShipment = (r: ShipmentRow): ShipmentDto => ({
   quantity: Number(r.quantity),
   shippingFee: String(r.shipping_fee),
   currencyId: r.currency_id,
+  currencyCode: r.currency_code ?? null,
   statusId: r.status_id,
   statusCode: r.status_code,
   transferId: r.transfer_id,
@@ -75,13 +91,35 @@ export class ShipmentRepository {
     return trx ?? this.db;
   }
 
-  async findById(id: number, trx?: DbOrTrx): Promise<ShipmentDto | null> {
-    const row = await this.conn(trx)<ShipmentRow>('shipments')
+  private baseJoinedQuery(trx?: DbOrTrx) {
+    return this.conn(trx)('shipments')
       .leftJoin('shipment_statuses', 'shipments.status_id', 'shipment_statuses.id')
+      .leftJoin('customers as sc', 'shipments.sender_customer_id', 'sc.id')
+      .leftJoin('external_partners as sp', 'shipments.sender_partner_id', 'sp.id')
+      .leftJoin('customers as rc', 'shipments.receiver_customer_id', 'rc.id')
+      .leftJoin('external_partners as ep', 'shipments.external_partner_id', 'ep.id')
+      .leftJoin('currencies as cur', 'shipments.currency_id', 'cur.id')
+      .select(
+        'shipments.*',
+        'shipment_statuses.code as status_code',
+        'sc.full_name as sender_customer_name',
+        'sp.name as sender_partner_name',
+        'rc.full_name as receiver_customer_name',
+        'ep.name as external_partner_name',
+        'cur.code as currency_code'
+      );
+  }
+
+  async findById(id: number, trx?: DbOrTrx): Promise<ShipmentDto | null> {
+    const row = (await this.baseJoinedQuery(trx)
       .where('shipments.id', id)
-      .select('shipments.*', 'shipment_statuses.code as status_code')
-      .first();
+      .first()) as ShipmentRow | undefined;
     return row ? mapShipment(row) : null;
+  }
+
+  async listAllForReconciliation(trx?: DbOrTrx): Promise<ShipmentDto[]> {
+    const rows = (await this.baseJoinedQuery(trx).orderBy('shipments.id', 'asc')) as ShipmentRow[];
+    return rows.map(mapShipment);
   }
 
   async insert(
@@ -107,6 +145,7 @@ export class ShipmentRepository {
     },
     trx?: DbOrTrx
   ): Promise<number> {
+    const nowIso = new Date().toISOString();
     const res = await this.conn(trx)('shipments')
       .insert({
         uuid: data.uuid,
@@ -127,7 +166,9 @@ export class ShipmentRepository {
         transfer_id: data.transferId,
         notes: data.notes,
         created_by: data.createdBy,
-        sync_version: 1
+        sync_version: 1,
+        created_at: nowIso,
+        updated_at: nowIso
       })
       .returning('id');
     return extractInsertId(res);
@@ -151,7 +192,8 @@ export class ShipmentRepository {
       status_id: data.statusId,
       location: data.location,
       notes: data.notes,
-      created_by: data.createdBy
+      created_by: data.createdBy,
+      created_at: new Date().toISOString()
     });
   }
 
@@ -175,13 +217,33 @@ export class ShipmentRepository {
   }
 
   async search(
-    filters: { trackingNumber?: string; statusCode?: string; page: number; pageSize: number; sortBy?: string; sortDir?: 'asc' | 'desc' },
+    filters: {
+      query?: string;
+      trackingNumber?: string;
+      statusCode?: string;
+      page: number;
+      pageSize: number;
+      sortBy?: string;
+      sortDir?: 'asc' | 'desc';
+    },
     trx?: DbOrTrx
   ): Promise<PaginatedResult<ShipmentDto>> {
-    const q = this.conn(trx)('shipments')
-      .leftJoin('shipment_statuses', 'shipments.status_id', 'shipment_statuses.id')
-      .select('shipments.*', 'shipment_statuses.code as status_code');
-    if (filters.trackingNumber) q.where('shipments.tracking_number', 'like', `%${filters.trackingNumber}%`);
+    const q = this.baseJoinedQuery(trx);
+    if (filters.query) {
+      const pattern = `%${escapeLikePattern(filters.query)}%`;
+      q.andWhere((sub) => {
+        sub
+          .whereRaw("shipments.tracking_number LIKE ? ESCAPE '\\'", [pattern])
+          .orWhereRaw("sc.full_name LIKE ? ESCAPE '\\'", [pattern])
+          .orWhereRaw("sp.name LIKE ? ESCAPE '\\'", [pattern])
+          .orWhereRaw("rc.full_name LIKE ? ESCAPE '\\'", [pattern])
+          .orWhereRaw("shipments.destination LIKE ? ESCAPE '\\'", [pattern]);
+      });
+    }
+    if (filters.trackingNumber) {
+      const pattern = `%${escapeLikePattern(filters.trackingNumber)}%`;
+      q.whereRaw("shipments.tracking_number LIKE ? ESCAPE '\\'", [pattern]);
+    }
     if (filters.statusCode) q.where('shipment_statuses.code', filters.statusCode);
     applyAllowlistedSort(q, filters.sortBy, filters.sortDir, SORT_COLUMNS, 'shipments.created_at', 'desc');
     return paginateQuery<ShipmentRow, ShipmentDto>(q, filters.page, filters.pageSize, mapShipment);

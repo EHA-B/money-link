@@ -135,6 +135,22 @@ export class ReferenceRepository {
     return (await q).map(mapCurrency);
   }
 
+  async isCurrencyInUse(currencyId: number, trx?: DbOrTrx): Promise<boolean> {
+    const conn = this.conn(trx);
+    const checks = [
+      conn('cashboxes').where({ currency_id: currencyId }).first('id'),
+      conn('partner_accounts').where({ currency_id: currencyId }).first('id'),
+      conn('transfers').where('source_currency_id', currencyId).orWhere('destination_currency_id', currencyId).first('id'),
+      conn('transfer_charges').where({ currency_id: currencyId }).first('id'),
+      conn('transfer_deliveries').where({ delivery_fee_currency_id: currencyId }).first('id'),
+      conn('shipments').where({ currency_id: currencyId }).first('id'),
+      conn('invoices').where({ currency_id: currencyId }).first('id'),
+      conn('exchange_rates').where('from_currency_id', currencyId).orWhere('to_currency_id', currencyId).first('id')
+    ];
+    const results = await Promise.all(checks);
+    return results.some((r) => Boolean(r));
+  }
+
   async insertCurrency(
     data: { uuid: string; deviceId: string | null; code: string; name: string; symbol: string | null; decimalPlaces: number },
     trx?: DbOrTrx
@@ -148,7 +164,8 @@ export class ReferenceRepository {
         symbol: data.symbol,
         decimal_places: data.decimalPlaces,
         is_active: 1,
-        sync_version: 1
+        sync_version: 1,
+        created_at: new Date().toISOString()
       })
       .returning('id');
     return extractInsertId(res);
@@ -186,7 +203,8 @@ export class ReferenceRepository {
         rate_type: data.rateType,
         effective_at: data.effectiveAt,
         created_by: data.createdBy,
-        sync_version: 1
+        sync_version: 1,
+        created_at: new Date().toISOString()
       })
       .returning('id');
     return extractInsertId(res);
@@ -197,11 +215,16 @@ export class ReferenceRepository {
     return row ? mapRate(row) : null;
   }
 
+  /**
+   * Returns the latest rate that is already effective (effective_at <= asOfIso).
+   * Future-dated rates are strictly ignored until their effective time arrives.
+   */
   async findLatestExchangeRate(
     fromCurrencyId: number,
     toCurrencyId: number,
     rateType = 'STANDARD',
-    trx?: DbOrTrx
+    trx?: DbOrTrx,
+    asOfIso: string = new Date().toISOString()
   ): Promise<ExchangeRateDto | null> {
     const row = await this.conn(trx)<ExchangeRateRow>('exchange_rates')
       .where({
@@ -209,6 +232,7 @@ export class ReferenceRepository {
         to_currency_id: toCurrencyId,
         rate_type: rateType
       })
+      .andWhere('effective_at', '<=', asOfIso)
       .orderBy('effective_at', 'desc')
       .orderBy('id', 'desc')
       .first();

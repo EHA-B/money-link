@@ -1,12 +1,15 @@
 import { z } from 'zod';
+import { MoneyDecimal } from '../utils/money';
 import {
+  fromDateFilterSchema,
   idempotencyKeySchema,
   nonNegativeMoneySchema,
   optionalPositiveIntSchema,
   optionalTextSchema,
   paginationSchema,
   positiveIntSchema,
-  positiveMoneySchema
+  positiveMoneySchema,
+  toDateFilterSchema
 } from './common.validator';
 
 export const createTransferSchema = z.object({
@@ -32,23 +35,45 @@ export const createTransferSchema = z.object({
       message: 'Exactly one of senderCustomerId or senderPartnerId must be provided'
     });
   }
+  if (hasPartner && d.cashboxId != null) {
+    ctx.addIssue({
+      code: z.ZodIssueCode.custom,
+      message: 'Cannot specify both senderPartnerId and cashboxId on the same transfer'
+    });
+  }
+  if (hasCustomer && d.cashboxId == null) {
+    ctx.addIssue({
+      code: z.ZodIssueCode.custom,
+      message: 'cashboxId is required when sender is a customer'
+    });
+  }
 });
 
 export const searchTransfersSchema = paginationSchema.extend({
+  query: z.string().trim().max(200).optional(),
   transferNumber: z.string().trim().max(64).optional(),
   statusCode: z.string().trim().max(40).optional(),
   transferType: z.enum(['LOCAL', 'EXTERNAL']).optional(),
   senderCustomerId: optionalPositiveIntSchema,
   senderPartnerId: optionalPositiveIntSchema,
   receiverCustomerId: optionalPositiveIntSchema,
-  fromDate: z.string().trim().optional(),
-  toDate: z.string().trim().optional()
+  fromDate: fromDateFilterSchema.optional(),
+  toDate: toDateFilterSchema.optional()
 });
 
 export const transitionTransferStatusSchema = z.object({
   transferId: positiveIntSchema,
-  targetStatusCode: z.enum(['PROCESSING', 'READY']),
-  notes: optionalTextSchema
+  targetStatusCode: z.enum(['PROCESSING', 'READY', 'RETURNED']),
+  reason: z.string().trim().min(3).max(500).optional(),
+  notes: optionalTextSchema,
+  idempotencyKey: idempotencyKeySchema
+}).superRefine((d, ctx) => {
+  if (d.targetStatusCode === 'RETURNED' && (!d.reason || d.reason.trim().length < 3)) {
+    ctx.addIssue({
+      code: z.ZodIssueCode.custom,
+      message: 'A reason (at least 3 characters) is required when returning a transfer'
+    });
+  }
 });
 
 export const cancelTransferSchema = z.object({
@@ -67,6 +92,13 @@ export const addTransferChargeSchema = z.object({
   cashboxId: optionalPositiveIntSchema,
   description: optionalTextSchema,
   idempotencyKey: idempotencyKeySchema
+}).superRefine((d, ctx) => {
+  if (d.cashboxId != null && d.partnerId != null) {
+    ctx.addIssue({
+      code: z.ZodIssueCode.custom,
+      message: 'Specify either cashboxId or partnerId for a transfer charge, not both'
+    });
+  }
 });
 
 export const deliverTransferSchema = z.object({
@@ -75,19 +107,33 @@ export const deliverTransferSchema = z.object({
   deliveryPartnerId: optionalPositiveIntSchema,
   deliveryFee: nonNegativeMoneySchema.default('0'),
   deliveryFeeCurrencyId: optionalPositiveIntSchema,
-  feePaidBy: z.enum(['RECEIVER', 'SENDER', 'PARTNER', 'CENTER']).default('PARTNER'),
+  feePaidBy: z.enum(['RECEIVER', 'SENDER', 'PARTNER', 'CENTER']).default('RECEIVER'),
   amountDelivered: nonNegativeMoneySchema.optional(),
   cashboxId: optionalPositiveIntSchema,
-  verifiedName: z.string().trim().max(200).nullable().optional(),
+  verifiedName: z.string().trim().min(1).max(200).nullable().optional(),
   verifiedPhone: z.string().trim().max(50).nullable().optional(),
   verifiedNationalId: z.string().trim().max(100).nullable().optional(),
   notes: optionalTextSchema,
   idempotencyKey: idempotencyKeySchema
 }).superRefine((d, ctx) => {
-  if (Number(d.deliveryFee) > 0 && d.deliveryFeeCurrencyId == null) {
+  const hasCashbox = d.cashboxId != null;
+  const hasPartner = d.deliveryPartnerId != null;
+  if (hasCashbox === hasPartner) {
+    ctx.addIssue({
+      code: z.ZodIssueCode.custom,
+      message: 'Exactly one payout source (cashboxId XOR deliveryPartnerId) must be provided'
+    });
+  }
+  if (new MoneyDecimal(d.deliveryFee).gt(0) && d.deliveryFeeCurrencyId == null) {
     ctx.addIssue({
       code: z.ZodIssueCode.custom,
       message: 'deliveryFeeCurrencyId is required when deliveryFee > 0'
+    });
+  }
+  if (d.feePaidBy === 'PARTNER' && !hasPartner) {
+    ctx.addIssue({
+      code: z.ZodIssueCode.custom,
+      message: 'deliveryPartnerId is required when feePaidBy is PARTNER'
     });
   }
 });
@@ -101,16 +147,30 @@ export const createShipmentSchema = z.object({
   destination: z.string().trim().max(200).nullable().optional(),
   description: optionalTextSchema,
   weight: nonNegativeMoneySchema.nullable().optional(),
-  quantity: z.number().int().positive().default(1),
+  quantity: z.number().int().positive().max(1_000_000).default(1),
   shippingFee: nonNegativeMoneySchema.default('0'),
   currencyId: optionalPositiveIntSchema,
+  cashboxId: optionalPositiveIntSchema,
   transferId: optionalPositiveIntSchema,
-  notes: optionalTextSchema
+  notes: optionalTextSchema,
+  idempotencyKey: idempotencyKeySchema
 }).superRefine((d, ctx) => {
   if (d.senderCustomerId == null && d.senderPartnerId == null) {
     ctx.addIssue({
       code: z.ZodIssueCode.custom,
       message: 'At least one of senderCustomerId or senderPartnerId is required'
+    });
+  }
+  if (new MoneyDecimal(d.shippingFee).gt(0) && d.currencyId == null) {
+    ctx.addIssue({
+      code: z.ZodIssueCode.custom,
+      message: 'currencyId is required when shippingFee > 0'
+    });
+  }
+  if (d.cashboxId != null && new MoneyDecimal(d.shippingFee).lte(0)) {
+    ctx.addIssue({
+      code: z.ZodIssueCode.custom,
+      message: 'shippingFee must be greater than zero when posting to cashboxId'
     });
   }
 });
@@ -133,6 +193,7 @@ export const updateShipmentStatusSchema = z.object({
 });
 
 export const searchShipmentsSchema = paginationSchema.extend({
+  query: z.string().trim().max(200).optional(),
   trackingNumber: z.string().trim().max(64).optional(),
   statusCode: z.string().trim().max(40).optional()
 });
@@ -149,7 +210,8 @@ export const createInvoiceSchema = z.object({
       quantity: positiveMoneySchema,
       unitPrice: nonNegativeMoneySchema
     })
-  ).min(1)
+  ).min(1).max(200),
+  idempotencyKey: idempotencyKeySchema
 });
 
 export const cancelInvoiceSchema = z.object({
@@ -158,6 +220,7 @@ export const cancelInvoiceSchema = z.object({
 });
 
 export const searchInvoicesSchema = paginationSchema.extend({
+  query: z.string().trim().max(200).optional(),
   invoiceNumber: z.string().trim().max(64).optional(),
   status: z.string().trim().max(30).optional(),
   customerId: optionalPositiveIntSchema

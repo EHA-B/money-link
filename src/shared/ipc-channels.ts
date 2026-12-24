@@ -80,10 +80,12 @@ export const IPC_CHANNELS = {
   INVOICE_GET_BY_ID: 'api:invoice:getById',
   INVOICE_SEARCH: 'api:invoice:search',
 
-  // System: reconciliation, backup, audit, notifications, sync
+  // System: reconciliation, reports, backup, audit, notifications, sync
   SYSTEM_RECONCILE: 'api:system:reconcile',
+  REPORT_DASHBOARD_SUMMARY: 'api:report:dashboardSummary',
   SYSTEM_BACKUP_CREATE: 'api:system:backupCreate',
   SYSTEM_BACKUP_VERIFY: 'api:system:backupVerify',
+  SYSTEM_BACKUP_RESTORE: 'api:system:backupRestore',
   AUDIT_LIST: 'api:audit:list',
   NOTIFICATION_LIST: 'api:notification:list',
   NOTIFICATION_MARK_READ: 'api:notification:markRead',

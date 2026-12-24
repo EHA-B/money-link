@@ -89,6 +89,16 @@ export class ReferenceService {
       const oldDto = await this.refRepo.findCurrencyById(parsed.id, trx);
       if (!oldDto) throw new AppError('CURRENCY_NOT_FOUND', 'Currency not found');
 
+      if (parsed.decimalPlaces !== undefined && parsed.decimalPlaces !== oldDto.decimalPlaces) {
+        const inUse = await this.refRepo.isCurrencyInUse(parsed.id, trx);
+        if (inUse) {
+          throw new AppError(
+            'HAS_DEPENDENCIES',
+            'Cannot change decimalPlaces for a currency that is already used in transactions or rates'
+          );
+        }
+      }
+
       await this.refRepo.updateCurrency(
         parsed.id,
         {

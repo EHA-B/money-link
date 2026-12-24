@@ -1,5 +1,6 @@
 import { z } from 'zod';
 import {
+  isoTimestampSchema,
   optionalPositiveIntSchema,
   optionalTextSchema,
   paginationSchema,
@@ -11,14 +12,14 @@ export const createCurrencySchema = z.object({
   code: z.string().trim().min(2).max(16).transform((v) => v.toUpperCase()),
   name: z.string().trim().min(1).max(100),
   symbol: z.string().trim().max(16).nullable().optional(),
-  decimalPlaces: z.number().int().min(0).max(6).default(2)
+  decimalPlaces: z.number().int().min(0).max(4).default(2)
 });
 
 export const updateCurrencySchema = z.object({
   id: positiveIntSchema,
   name: z.string().trim().min(1).max(100).optional(),
   symbol: z.string().trim().max(16).nullable().optional(),
-  decimalPlaces: z.number().int().min(0).max(6).optional(),
+  decimalPlaces: z.number().int().min(0).max(4).optional(),
   isActive: z.boolean().optional()
 });
 
@@ -27,7 +28,7 @@ export const recordExchangeRateSchema = z.object({
   toCurrencyId: positiveIntSchema,
   rate: positiveMoneySchema,
   rateType: z.string().trim().min(1).max(40).default('STANDARD'),
-  effectiveAt: z.string().trim().min(1).optional()
+  effectiveAt: isoTimestampSchema.optional()
 }).refine((d) => d.fromCurrencyId !== d.toCurrencyId, {
   message: 'fromCurrencyId and toCurrencyId must be different'
 });

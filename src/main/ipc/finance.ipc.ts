@@ -1,7 +1,7 @@
 import { z } from 'zod';
 import { IPC_CHANNELS } from '../../shared/ipc-channels';
 import type { BackendContainer } from '../container';
-import { positiveIntSchema } from '../validators/common.validator';
+import { booleanFlagSchema, positiveIntSchema } from '../validators/common.validator';
 import type { IpcRegisterFn } from './ipcHelper';
 
 const statementPayloadSchema = z.object({
@@ -40,7 +40,7 @@ export function registerFinanceIpc(handle: IpcRegisterFn, container: BackendCont
   handle(IPC_CHANNELS.CASHBOX_CREATE, (payload) => cashbox.createCashbox(payload));
   handle(IPC_CHANNELS.CASHBOX_UPDATE, (payload) => cashbox.updateCashbox(payload));
   handle(IPC_CHANNELS.CASHBOX_DEACTIVATE, (payload) => cashbox.deactivateCashbox(positiveIntSchema.parse(payload)));
-  handle(IPC_CHANNELS.CASHBOX_LIST, (payload) => cashbox.listCashboxes(Boolean(payload)));
+  handle(IPC_CHANNELS.CASHBOX_LIST, (payload) => cashbox.listCashboxes(booleanFlagSchema.parse(payload)));
   handle(IPC_CHANNELS.CASHBOX_GET_BALANCE, (payload) => cashbox.getCashboxBalance(positiveIntSchema.parse(payload)));
   handle(IPC_CHANNELS.CASHBOX_RECORD_MOVEMENT, (payload) => cashbox.recordMovement(payload));
   handle(IPC_CHANNELS.CASHBOX_TRANSFER, (payload) => cashbox.transferBetweenCashboxes(payload));

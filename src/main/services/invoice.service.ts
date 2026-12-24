@@ -1,5 +1,4 @@
 import type { Knex } from 'knex';
-import Decimal from 'decimal.js';
 import { AppError } from '../../shared/errors';
 import type { InvoiceDto } from '../../shared/types/domain.types';
 import type { PaginatedResult } from '../../shared/types/envelope';
@@ -9,8 +8,17 @@ import { SessionService } from '../auth/session.service';
 import { withWriteTransaction } from '../db/dialect';
 import { InvoiceRepository } from '../repositories/invoice.repository';
 import { ReferenceRepository } from '../repositories/reference.repository';
-import { compareMoney, mulMoney, subMoney, toStorageString } from '../utils/money';
-import { generateInvoiceNumber, generateUuid } from '../utils/uuid';
+import { runIdempotent } from '../utils/idempotency';
+import {
+  compareMoney,
+  MoneyDecimal,
+  mulMoney,
+  subMoney,
+  toNonNegativeStorageString,
+  toPositiveStorageString,
+  toStorageString
+} from '../utils/money';
+import { generateUuid, nextDocumentNumber } from '../utils/uuid';
 import {
   cancelInvoiceSchema,
   createInvoiceSchema,
@@ -35,69 +43,88 @@ export class InvoiceService {
     const parsed = createInvoiceSchema.parse(input);
 
     return withWriteTransaction(this.db, async (trx) => {
-      const currency = await this.refRepo.findCurrencyById(parsed.currencyId, trx);
-      if (!currency || !currency.isActive) {
-        throw new AppError('CURRENCY_NOT_FOUND', 'Currency not found or inactive');
-      }
-      const dp = currency.decimalPlaces;
-
-      let subtotalDec = new Decimal(0);
-      const computedItems = parsed.items.map((item) => {
-        const lineAmount = mulMoney(item.quantity, item.unitPrice, dp);
-        subtotalDec = subtotalDec.plus(lineAmount);
-        return {
-          description: item.description,
-          quantity: toStorageString(item.quantity, 3),
-          unitPrice: toStorageString(item.unitPrice, dp),
-          amount: toStorageString(lineAmount, dp)
-        };
-      });
-
-      const subtotalStr = toStorageString(subtotalDec, dp);
-      const discountStr = toStorageString(parsed.discount, dp);
-      if (compareMoney(discountStr, subtotalStr) > 0) {
-        throw new AppError('VALIDATION_ERROR', 'Discount cannot exceed invoice subtotal');
-      }
-      const totalStr = toStorageString(subMoney(subtotalStr, discountStr, dp), dp);
-
-      const uuid = generateUuid();
-      const deviceId = await this.refRepo.getSetting('device_id', trx);
-      const invoiceId = await this.invoiceRepo.insert(
+      const tenantId = await this.refRepo.getSetting('tenant_id', trx);
+      return runIdempotent(
+        trx,
         {
-          uuid,
-          deviceId,
-          invoiceNumber: generateInvoiceNumber(),
-          customerId: parsed.customerId ?? null,
-          transferId: parsed.transferId ?? null,
-          shipmentId: parsed.shipmentId ?? null,
-          subtotal: subtotalStr,
-          discount: discountStr,
-          total: totalStr,
-          currencyId: parsed.currencyId,
-          createdBy: user.id
+          key: parsed.idempotencyKey,
+          operation: 'INVOICE_CREATE',
+          requestPayload: parsed,
+          userId: user.id,
+          tenantId
         },
-        computedItems,
-        trx
+        async () => {
+          const currency = await this.refRepo.findCurrencyById(parsed.currencyId, trx);
+          if (!currency || !currency.isActive) {
+            throw new AppError('CURRENCY_NOT_FOUND', 'Currency not found or inactive');
+          }
+          const dp = currency.decimalPlaces;
+
+          // Round quantity (3 dp) and unitPrice (currency dp) BEFORE multiplying so
+          // stored `quantity * unit_price === amount` and `sum(amount) === subtotal` ALWAYS hold.
+          let subtotalDec = new MoneyDecimal(0);
+          const computedItems = parsed.items.map((item) => {
+            const qtyStr = toPositiveStorageString(item.quantity, 3, 'item.quantity');
+            const unitPriceStr = toNonNegativeStorageString(item.unitPrice, dp, 'item.unitPrice');
+            const lineAmount = mulMoney(qtyStr, unitPriceStr, dp);
+            subtotalDec = subtotalDec.plus(lineAmount);
+            return {
+              description: item.description,
+              quantity: qtyStr,
+              unitPrice: unitPriceStr,
+              amount: toStorageString(lineAmount, dp)
+            };
+          });
+
+          const subtotalStr = toStorageString(subtotalDec, dp);
+          const discountStr = toNonNegativeStorageString(parsed.discount, dp, 'discount');
+          if (compareMoney(discountStr, subtotalStr) > 0) {
+            throw new AppError('VALIDATION_ERROR', 'Discount cannot exceed invoice subtotal');
+          }
+          const totalStr = toStorageString(subMoney(subtotalStr, discountStr, dp), dp);
+
+          const uuid = generateUuid();
+          const deviceId = await this.refRepo.getSetting('device_id', trx);
+          const invoiceNumber = await nextDocumentNumber(trx, 'INV');
+          const invoiceId = await this.invoiceRepo.insert(
+            {
+              uuid,
+              deviceId,
+              invoiceNumber,
+              customerId: parsed.customerId ?? null,
+              transferId: parsed.transferId ?? null,
+              shipmentId: parsed.shipmentId ?? null,
+              subtotal: subtotalStr,
+              discount: discountStr,
+              total: totalStr,
+              currencyId: parsed.currencyId,
+              createdBy: user.id
+            },
+            computedItems,
+            trx
+          );
+
+          const dto = await this.invoiceRepo.findById(invoiceId, true, trx);
+          if (!dto) throw new AppError('INVOICE_NOT_FOUND', 'Failed to load created invoice');
+
+          await this.audit.record(trx, {
+            userId: user.id,
+            tableName: 'invoices',
+            recordId: invoiceId,
+            action: 'CREATE',
+            newValues: dto
+          });
+          await this.syncOutbox.enqueue(trx, {
+            entityTable: 'invoices',
+            entityUuid: uuid,
+            operation: 'CREATE',
+            payload: dto as unknown as Record<string, unknown>,
+            idempotencyKey: parsed.idempotencyKey
+          });
+
+          return dto;
+        }
       );
-
-      const dto = await this.invoiceRepo.findById(invoiceId, true, trx);
-      if (!dto) throw new AppError('INVOICE_NOT_FOUND', 'Failed to load created invoice');
-
-      await this.audit.record(trx, {
-        userId: user.id,
-        tableName: 'invoices',
-        recordId: invoiceId,
-        action: 'CREATE',
-        newValues: dto
-      });
-      await this.syncOutbox.enqueue(trx, {
-        entityTable: 'invoices',
-        entityUuid: uuid,
-        operation: 'CREATE',
-        payload: dto as unknown as Record<string, unknown>
-      });
-
-      return dto;
     });
   }
 
@@ -130,14 +157,16 @@ export class InvoiceService {
   }
 
   async getInvoiceById(id: number): Promise<InvoiceDto> {
-    this.session.requireCurrentUser();
+    const user = this.session.requireCurrentUser();
+    this.authz.requireAnyPermission(user, ['INVOICE_VIEW', 'INVOICE_MANAGE']);
     const dto = await this.invoiceRepo.findById(id, true);
     if (!dto) throw new AppError('INVOICE_NOT_FOUND', 'Invoice not found');
     return dto;
   }
 
   async searchInvoices(input: unknown): Promise<PaginatedResult<InvoiceDto>> {
-    this.session.requireCurrentUser();
+    const user = this.session.requireCurrentUser();
+    this.authz.requireAnyPermission(user, ['INVOICE_VIEW', 'INVOICE_MANAGE']);
     const parsed = searchInvoicesSchema.parse(input ?? {});
     return this.invoiceRepo.search(parsed);
   }

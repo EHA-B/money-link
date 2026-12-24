@@ -100,8 +100,10 @@ const api = {
   },
   system: {
     reconcile: () => invoke('api:system:reconcile'),
-    createBackup: (targetPath: string) => invoke('api:system:backupCreate', { targetPath }),
-    verifyBackup: (backupPath: string) => invoke('api:system:backupVerify', { backupPath }),
+    getDashboardSummary: () => invoke('api:report:dashboardSummary'),
+    createBackup: (targetPath?: string) => invoke('api:system:backupCreate', targetPath ? { targetPath } : undefined),
+    verifyBackup: (backupPath?: string) => invoke('api:system:backupVerify', backupPath ? { backupPath } : undefined),
+    restoreBackup: (backupPath?: string) => invoke('api:system:backupRestore', backupPath ? { backupPath } : undefined),
     listAuditLogs: (filters?: unknown) => invoke('api:audit:list', filters),
     listNotifications: (unreadOnly = false) => invoke('api:notification:list', unreadOnly),
     markNotificationRead: (id: number) => invoke('api:notification:markRead', id)

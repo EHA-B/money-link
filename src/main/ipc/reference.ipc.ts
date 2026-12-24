@@ -1,7 +1,7 @@
 import { z } from 'zod';
 import { IPC_CHANNELS } from '../../shared/ipc-channels';
 import type { BackendContainer } from '../container';
-import { positiveIntSchema } from '../validators/common.validator';
+import { booleanFlagSchema, positiveIntSchema } from '../validators/common.validator';
 import type { IpcRegisterFn } from './ipcHelper';
 
 const listCategoriesPayload = z.object({
@@ -15,7 +15,7 @@ export function registerReferenceAndCustomerIpc(handle: IpcRegisterFn, container
   handle(IPC_CHANNELS.CURRENCY_CREATE, (payload) => reference.createCurrency(payload));
   handle(IPC_CHANNELS.CURRENCY_UPDATE, (payload) => reference.updateCurrency(payload));
   handle(IPC_CHANNELS.CURRENCY_DEACTIVATE, (payload) => reference.deactivateCurrency(positiveIntSchema.parse(payload)));
-  handle(IPC_CHANNELS.CURRENCY_LIST, (payload) => reference.listCurrencies(Boolean(payload)));
+  handle(IPC_CHANNELS.CURRENCY_LIST, (payload) => reference.listCurrencies(booleanFlagSchema.parse(payload)));
 
   handle(IPC_CHANNELS.EXCHANGE_RATE_RECORD, (payload) => reference.recordExchangeRate(payload));
   handle(IPC_CHANNELS.EXCHANGE_RATE_LATEST, (payload) => reference.getLatestExchangeRate(payload));

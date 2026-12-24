@@ -1,7 +1,7 @@
 import type { Knex } from 'knex';
-import Decimal from 'decimal.js';
 import { AppError } from '../../shared/errors';
 import type {
+  CashboxTransactionDto,
   ExternalPartnerDto,
   PartnerAccountDto,
   PartnerAccountTransactionDto,
@@ -16,8 +16,15 @@ import { CashboxRepository } from '../repositories/cashbox.repository';
 import { PartnerRepository } from '../repositories/partner.repository';
 import { ReferenceRepository } from '../repositories/reference.repository';
 import { runIdempotent } from '../utils/idempotency';
-import { oppositeDirection, resolvePartnerDirection } from '../utils/ledger';
-import { compareMoney, toDecimal, toStorageString } from '../utils/money';
+import { computeLedgerBalance, oppositeDirection, resolvePartnerDirection } from '../utils/ledger';
+import {
+  compareMoney,
+  MoneyDecimal,
+  toDecimal,
+  toNonNegativeStorageString,
+  toPositiveStorageString,
+  toStorageString
+} from '../utils/money';
 import { generateUuid } from '../utils/uuid';
 import {
   createFeeRuleSchema,
@@ -33,7 +40,12 @@ import { SyncOutboxService } from './sync/syncOutbox.service';
 
 export interface PartnerStatementDto {
   account: PartnerAccountDto;
+  openingBalanceBeforeFromDate: string;
   entries: PartnerAccountTransactionDto[];
+  total: number;
+  page: number;
+  pageSize: number;
+  totalPages: number;
 }
 
 export class PartnerService {
@@ -140,14 +152,25 @@ export class PartnerService {
     this.authz.requirePermission(user, 'PARTNER_VIEW');
     const dto = await this.partnerRepo.findById(id);
     if (!dto) throw new AppError('PARTNER_NOT_FOUND', 'Partner not found');
-    return dto;
+    const summaryMap = await this.partnerRepo.getAccountsSummaryByPartnerIds([id]);
+    return { ...dto, accountsSummary: summaryMap.get(id) ?? [] };
   }
 
   async listPartners(input: unknown): Promise<PaginatedResult<ExternalPartnerDto>> {
     const user = this.session.requireCurrentUser();
     this.authz.requirePermission(user, 'PARTNER_VIEW');
     const parsed = listPartnersSchema.parse(input ?? {});
-    return this.partnerRepo.list(parsed);
+    const pageResult = await this.partnerRepo.list(parsed);
+    const partnerIds = pageResult.rows.map((p) => p.id);
+    const canViewBalances = this.authz.hasPermission(user, 'PARTNER_BALANCE_VIEW');
+    if (canViewBalances && partnerIds.length > 0) {
+      const summaryMap = await this.partnerRepo.getAccountsSummaryByPartnerIds(partnerIds);
+      return {
+        ...pageResult,
+        rows: pageResult.rows.map((p) => ({ ...p, accountsSummary: summaryMap.get(p.id) ?? [] }))
+      };
+    }
+    return pageResult;
   }
 
   async openPartnerAccount(input: unknown): Promise<PartnerAccountDto> {
@@ -169,7 +192,7 @@ export class PartnerService {
         throw new AppError('DUPLICATE_ENTRY', 'Partner already has an account in this currency');
       }
 
-      const openingStr = toStorageString(parsed.openingBalance, currency.decimalPlaces);
+      const openingStr = toNonNegativeStorageString(parsed.openingBalance, currency.decimalPlaces, 'openingBalance');
       const uuid = generateUuid();
       const deviceId = await this.refRepo.getSetting('device_id', trx);
       const id = await this.partnerRepo.insertAccount(
@@ -223,23 +246,33 @@ export class PartnerService {
 
   /**
    * Records a partner ledger movement (and optional paired cashbox settlement in the same currency).
-   * Strictly isolated per (partner, currency) — USD never offsets EUR (Rule 14).
+   * - Requires `PARTNER_MANAGE` unconditionally.
+   * - When `cashboxId` is provided, ALSO requires `CASHBOX_TRANSACTION_CREATE` (AND, never OR).
+   * - Links `linked_cashbox_transaction_id` so reversal always reverses BOTH sides atomically.
+   * - Strictly isolated per (partner, currency).
    */
   async recordMovement(input: unknown): Promise<{
     transaction: PartnerAccountTransactionDto;
     account: PartnerAccountDto;
+    cashboxTransaction?: CashboxTransactionDto;
   }> {
     const user = this.session.requireCurrentUser();
-    this.authz.requireAnyPermission(user, ['PARTNER_MANAGE', 'CASHBOX_TRANSACTION_CREATE']);
     const parsed = recordPartnerMovementSchema.parse(input);
+    this.authz.requirePermission(user, 'PARTNER_MANAGE');
+    if (parsed.cashboxId != null) {
+      this.authz.requirePermission(user, 'CASHBOX_TRANSACTION_CREATE');
+    }
 
     return withWriteTransaction(this.db, async (trx) => {
+      const tenantId = await this.refRepo.getSetting('tenant_id', trx);
       return runIdempotent(
         trx,
         {
           key: parsed.idempotencyKey,
           operation: 'PARTNER_RECORD_MOVEMENT',
-          requestPayload: parsed
+          requestPayload: parsed,
+          userId: user.id,
+          tenantId
         },
         async () => {
           const accountRow = await this.partnerRepo.findAccountById(parsed.partnerAccountId, trx);
@@ -249,8 +282,11 @@ export class PartnerService {
 
           const dp = Number(accountRow.decimal_places ?? 2);
           const direction = resolvePartnerDirection(parsed.transactionType, parsed.direction);
-          const amountStr = toStorageString(parsed.amount, dp);
+          const amountStr = toPositiveStorageString(parsed.amount, dp, 'amount');
           const deviceId = await this.refRepo.getSetting('device_id', trx);
+
+          let linkedCbTxId: number | null = null;
+          let cashboxTransaction: CashboxTransactionDto | undefined;
 
           // Optional paired cashbox movement (atomic settlement!)
           if (parsed.cashboxId != null) {
@@ -264,8 +300,8 @@ export class PartnerService {
               );
             }
 
-            // Received from partner -> cash enters our cashbox (PARTNER_IN)
-            // Sent to partner -> cash leaves our cashbox (PARTNER_OUT)
+            // Cash received from partner -> PARTNER_IN (cash enters our box) & partner credit IN
+            // Cash sent to partner -> PARTNER_OUT (cash leaves our box) & partner debit OUT
             const cashboxDir = direction === 'IN' ? 'IN' : 'OUT';
             const cashboxTxType = cashboxDir === 'IN' ? 'PARTNER_IN' : 'PARTNER_OUT';
 
@@ -281,7 +317,7 @@ export class PartnerService {
             }
 
             const cbUuid = generateUuid();
-            const cbTxId = await this.cashboxRepo.insertTransaction(
+            linkedCbTxId = await this.cashboxRepo.insertTransaction(
               {
                 uuid: cbUuid,
                 deviceId,
@@ -296,14 +332,23 @@ export class PartnerService {
               },
               trx
             );
+            cashboxTransaction = (await this.cashboxRepo.findTransactionById(linkedCbTxId, trx)) ?? undefined;
 
             await this.audit.record(trx, {
               userId: user.id,
               tableName: 'cashbox_transactions',
-              recordId: cbTxId,
+              recordId: linkedCbTxId,
               action: cashboxTxType,
-              newValues: { cashboxId: parsed.cashboxId, amount: amountStr, partnerId: accountRow.partner_id }
+              newValues: cashboxTransaction ?? { cashboxId: parsed.cashboxId, amount: amountStr, partnerId: accountRow.partner_id }
             });
+            if (cashboxTransaction) {
+              await this.syncOutbox.enqueue(trx, {
+                entityTable: 'cashbox_transactions',
+                entityUuid: cbUuid,
+                operation: 'CREATE',
+                payload: cashboxTransaction as unknown as Record<string, unknown>
+              });
+            }
           }
 
           const txUuid = generateUuid();
@@ -313,6 +358,7 @@ export class PartnerService {
               deviceId,
               partnerAccountId: parsed.partnerAccountId,
               transferId: parsed.transferId ?? null,
+              linkedCashboxTransactionId: linkedCbTxId,
               transactionType: parsed.transactionType,
               direction,
               amount: amountStr,
@@ -341,27 +387,38 @@ export class PartnerService {
             idempotencyKey: parsed.idempotencyKey
           });
 
-          return { transaction, account };
+          return { transaction, account, ...(cashboxTransaction ? { cashboxTransaction } : {}) };
         }
       );
     });
   }
 
+  /**
+   * Append-only reversal of a partner movement:
+   * - Requires `PARTNER_MANAGE` unconditionally.
+   * - Forbids standalone reversal of transfer/charge-linked entries.
+   * - If linked to a cashbox settlement (`linkedCashboxTransactionId`), ALSO requires
+   *   `CASHBOX_TRANSACTION_CREATE` and reverses BOTH partner and cashbox atomically!
+   */
   async reverseMovement(input: unknown): Promise<{
     reversal: PartnerAccountTransactionDto;
     account: PartnerAccountDto;
+    cashboxReversal?: CashboxTransactionDto;
   }> {
     const user = this.session.requireCurrentUser();
-    this.authz.requireAnyPermission(user, ['PARTNER_MANAGE', 'CASHBOX_TRANSACTION_CREATE']);
+    this.authz.requirePermission(user, 'PARTNER_MANAGE');
     const parsed = reverseMovementSchema.parse(input);
 
     return withWriteTransaction(this.db, async (trx) => {
+      const tenantId = await this.refRepo.getSetting('tenant_id', trx);
       return runIdempotent(
         trx,
         {
           key: parsed.idempotencyKey,
           operation: 'PARTNER_REVERSE_MOVEMENT',
-          requestPayload: parsed
+          requestPayload: parsed,
+          userId: user.id,
+          tenantId
         },
         async () => {
           const original = await this.partnerRepo.findTransactionById(parsed.transactionId, trx);
@@ -371,6 +428,12 @@ export class PartnerService {
           }
           if (original.transactionType === 'OPENING_BALANCE') {
             throw new AppError('VALIDATION_ERROR', 'Opening balance cannot be reversed directly');
+          }
+          if (original.transferId != null || original.chargeId != null) {
+            throw new AppError(
+              'VALIDATION_ERROR',
+              'Cannot reverse a partner entry linked to a transfer or charge directly; cancel/return the transfer instead'
+            );
           }
 
           const existingReversal = await this.partnerRepo.findReversalForTransaction(original.id, trx);
@@ -382,14 +445,85 @@ export class PartnerService {
           if (!accountRow) throw new AppError('PARTNER_ACCOUNT_NOT_FOUND', 'Partner account not found');
 
           const deviceId = await this.refRepo.getSetting('device_id', trx);
+          let cashboxReversal: CashboxTransactionDto | undefined;
+          let linkedCbRevId: number | null = null;
+
+          // Atomically reverse linked cashbox transaction when reversing a cash settlement
+          if (original.linkedCashboxTransactionId != null) {
+            this.authz.requirePermission(user, 'CASHBOX_TRANSACTION_CREATE');
+
+            const cbOriginal = await this.cashboxRepo.findTransactionById(original.linkedCashboxTransactionId, trx);
+            if (!cbOriginal) {
+              throw new AppError('NOT_FOUND', 'Linked cashbox settlement transaction not found');
+            }
+            const existingCbRev = await this.cashboxRepo.findReversalForTransaction(cbOriginal.id, trx);
+            if (existingCbRev) {
+              throw new AppError('ALREADY_REVERSED', 'Linked cashbox settlement transaction has already been reversed');
+            }
+
+            const cbRevDir = oppositeDirection(cbOriginal.direction);
+            const cbRaw = await this.cashboxRepo.findRawById(cbOriginal.cashboxId, trx);
+            if (!cbRaw) throw new AppError('CASHBOX_NOT_FOUND', 'Linked cashbox not found');
+
+            if (cbRevDir === 'OUT') {
+              const cbDto = await this.cashboxRepo.hydrateDto(cbRaw, trx);
+              if (compareMoney(cbDto.currentBalance, cbOriginal.amount) < 0) {
+                throw new AppError(
+                  'INSUFFICIENT_CASHBOX_BALANCE',
+                  'Insufficient cashbox balance to reverse linked partner settlement',
+                  { available: cbDto.currentBalance, required: cbOriginal.amount }
+                );
+              }
+            }
+
+            const cbRevUuid = generateUuid();
+            linkedCbRevId = await this.cashboxRepo.insertTransaction(
+              {
+                uuid: cbRevUuid,
+                deviceId,
+                cashboxId: cbOriginal.cashboxId,
+                partnerId: cbOriginal.partnerId,
+                transferId: null,
+                chargeId: null,
+                transactionType: 'REVERSAL',
+                direction: cbRevDir,
+                amount: cbOriginal.amount,
+                description: `Reversal of partner settlement CB TX #${cbOriginal.id}: ${parsed.reason}`,
+                reversedTransactionId: cbOriginal.id,
+                reversalReason: parsed.reason,
+                createdBy: user.id
+              },
+              trx
+            );
+            cashboxReversal = (await this.cashboxRepo.findTransactionById(linkedCbRevId, trx)) ?? undefined;
+
+            await this.audit.record(trx, {
+              userId: user.id,
+              tableName: 'cashbox_transactions',
+              recordId: linkedCbRevId,
+              action: 'REVERSAL',
+              oldValues: cbOriginal,
+              newValues: cashboxReversal
+            });
+            if (cashboxReversal) {
+              await this.syncOutbox.enqueue(trx, {
+                entityTable: 'cashbox_transactions',
+                entityUuid: cbRevUuid,
+                operation: 'CREATE',
+                payload: cashboxReversal as unknown as Record<string, unknown>
+              });
+            }
+          }
+
           const revUuid = generateUuid();
           const revId = await this.partnerRepo.insertTransaction(
             {
               uuid: revUuid,
               deviceId,
               partnerAccountId: original.partnerAccountId,
-              transferId: original.transferId,
-              chargeId: original.chargeId,
+              transferId: null,
+              chargeId: null,
+              linkedCashboxTransactionId: linkedCbRevId,
               transactionType: 'REVERSAL',
               direction: oppositeDirection(original.direction),
               amount: original.amount,
@@ -421,7 +555,7 @@ export class PartnerService {
             idempotencyKey: parsed.idempotencyKey
           });
 
-          return { reversal, account };
+          return { reversal, account, ...(cashboxReversal ? { cashboxReversal } : {}) };
         }
       );
     });
@@ -444,27 +578,76 @@ export class PartnerService {
     const accountRow = await this.partnerRepo.findAccountById(partnerAccountId);
     if (!accountRow) throw new AppError('PARTNER_ACCOUNT_NOT_FOUND', 'Partner account not found');
     const dp = Number(accountRow.decimal_places ?? 2);
-    const txs = await this.partnerRepo.listTransactionsByAccount(partnerAccountId, {
-      fromDate: filters.fromDate,
-      toDate: filters.toDate
+
+    const allTxs = await this.partnerRepo.listTransactionsByAccount(partnerAccountId);
+    const hasOpeningRow = allTxs.some((t) => t.transactionType === 'OPENING_BALANCE');
+
+    let openingBeforeFromDate: string;
+    if (filters.fromDate) {
+      const priorTxs = allTxs.filter((t) => t.createdAt < filters.fromDate!);
+      if (priorTxs.length > 0) {
+        openingBeforeFromDate = computeLedgerBalance(
+          hasOpeningRow ? 0 : accountRow.opening_balance,
+          priorTxs.map((t) => ({ direction: t.direction, amount: t.amount, transactionType: t.transactionType })),
+          dp,
+          'partner'
+        ).balance;
+      } else {
+        openingBeforeFromDate = hasOpeningRow ? toStorageString(0, dp) : toStorageString(accountRow.opening_balance, dp);
+      }
+    } else {
+      openingBeforeFromDate = hasOpeningRow ? toStorageString(0, dp) : toStorageString(accountRow.opening_balance, dp);
+    }
+
+    const filteredTxs = allTxs.filter((t) => {
+      if (filters.fromDate && t.createdAt < filters.fromDate) return false;
+      if (filters.toDate && t.createdAt > filters.toDate) return false;
+      return true;
     });
 
-    let running = toDecimal(accountRow.opening_balance);
-    const entries = txs.map((t) => {
-      if (t.transactionType !== 'OPENING_BALANCE') {
-        const amt = toDecimal(t.amount);
-        running = t.direction === 'IN' ? running.plus(amt) : running.minus(amt);
-      } else {
-        running = new Decimal(t.amount);
-      }
+    let running = toDecimal(openingBeforeFromDate);
+    const withRunning = filteredTxs.map((t) => {
+      const amt = toDecimal(t.amount);
+      running = t.direction === 'IN' ? running.plus(amt) : running.minus(amt);
       return {
         ...t,
-        runningBalance: toStorageString(running, dp)
+        runningBalance: toStorageString(running.isZero() ? new MoneyDecimal(0) : running, dp)
       };
     });
 
+    const sortDir = filters.sortDir === 'desc' ? -1 : 1;
+    const sorted = [...withRunning].sort((a, b) => {
+      switch (filters.sortBy) {
+        case 'amount':
+          return compareMoney(a.amount, b.amount) * sortDir;
+        case 'id':
+          return (a.id - b.id) * sortDir;
+        case 'createdAt':
+        default: {
+          if (a.createdAt < b.createdAt) return -1 * sortDir;
+          if (a.createdAt > b.createdAt) return 1 * sortDir;
+          return (a.id - b.id) * sortDir;
+        }
+      }
+    });
+
+    const total = sorted.length;
+    const safePage = Math.max(1, filters.page);
+    const safePageSize = Math.min(200, Math.max(1, filters.pageSize));
+    const totalPages = Math.max(1, Math.ceil(total / safePageSize));
+    const offset = (safePage - 1) * safePageSize;
+    const entries = sorted.slice(offset, offset + safePageSize);
+
     const account = await this.partnerRepo.hydrateAccountDto(accountRow);
-    return { account, entries };
+    return {
+      account,
+      openingBalanceBeforeFromDate: openingBeforeFromDate,
+      entries,
+      total,
+      page: safePage,
+      pageSize: safePageSize,
+      totalPages
+    };
   }
 
   // Fee rules
