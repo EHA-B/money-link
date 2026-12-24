@@ -67,7 +67,7 @@ export class SyncEngineService {
 
   async getStatus(): Promise<SyncStatusDto> {
     const user = this.session.requireCurrentUser();
-    this.authz.requireAnyPermission(user, ['SYNC_MANAGE', 'SETTINGS_MANAGE', 'REPORT_VIEW']);
+    this.authz.requireAnyPermission(user, ['SYNC_MANAGE', 'SETTINGS_MANAGE']);
 
     const [
       editionRaw,

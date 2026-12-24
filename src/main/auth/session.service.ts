@@ -12,8 +12,8 @@ const DEFAULT_LOCKOUT_MS = 60_000;
 export class SessionService {
   private currentSession: SessionDto | null = null;
   private readonly loginAttempts = new Map<string, RateLimitState>();
-  private readonly maxAttempts: number;
-  private readonly lockoutMs: number;
+  readonly maxAttempts: number;
+  readonly lockoutMs: number;
 
   constructor(options?: { maxAttempts?: number; lockoutMs?: number }) {
     this.maxAttempts = options?.maxAttempts ?? DEFAULT_MAX_ATTEMPTS;
@@ -31,10 +31,20 @@ export class SessionService {
 
   updateCurrentUser(user: UserDto): void {
     if (this.currentSession && this.currentSession.user.id === user.id) {
+      if (!user.isActive) {
+        this.currentSession = null;
+        return;
+      }
       this.currentSession = {
         ...this.currentSession,
         user
       };
+    }
+  }
+
+  invalidateUser(userId: number): void {
+    if (this.currentSession && this.currentSession.user.id === userId) {
+      this.currentSession = null;
     }
   }
 

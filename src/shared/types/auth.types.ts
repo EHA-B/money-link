@@ -20,6 +20,7 @@ export interface UserDto {
   fullName: string;
   phone: string | null;
   isActive: boolean;
+  mustChangePassword?: boolean;
   createdAt: string;
   updatedAt: string;
   roles: string[];

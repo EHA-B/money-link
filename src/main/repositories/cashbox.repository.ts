@@ -27,6 +27,7 @@ interface CashboxTxRow {
   transfer_id: number | null;
   charge_id: number | null;
   partner_id: number | null;
+  transfer_group_id: string | null;
   transaction_type: CashboxTransactionType;
   direction: LedgerDirection;
   amount: string | number;
@@ -44,6 +45,7 @@ const mapTx = (r: CashboxTxRow): CashboxTransactionDto => ({
   transferId: r.transfer_id,
   chargeId: r.charge_id,
   partnerId: r.partner_id,
+  transferGroupId: r.transfer_group_id ?? null,
   transactionType: r.transaction_type,
   direction: r.direction,
   amount: String(r.amount),
@@ -90,6 +92,7 @@ export class CashboxRepository {
     data: { uuid: string; deviceId: string | null; name: string; currencyId: number; openingBalance: string },
     trx?: DbOrTrx
   ): Promise<number> {
+    const nowIso = new Date().toISOString();
     const res = await this.conn(trx)('cashboxes')
       .insert({
         uuid: data.uuid,
@@ -98,7 +101,8 @@ export class CashboxRepository {
         currency_id: data.currencyId,
         opening_balance: data.openingBalance,
         is_active: 1,
-        sync_version: 1
+        sync_version: 1,
+        created_at: nowIso
       })
       .returning('id');
     return extractInsertId(res);
@@ -121,6 +125,7 @@ export class CashboxRepository {
       transferId?: number | null;
       chargeId?: number | null;
       partnerId?: number | null;
+      transferGroupId?: string | null;
       transactionType: CashboxTransactionType;
       direction: LedgerDirection;
       amount: string;
@@ -128,9 +133,11 @@ export class CashboxRepository {
       reversedTransactionId?: number | null;
       reversalReason?: string | null;
       createdBy: number;
+      createdAt?: string;
     },
     trx?: DbOrTrx
   ): Promise<number> {
+    const nowIso = data.createdAt ?? new Date().toISOString();
     const res = await this.conn(trx)('cashbox_transactions')
       .insert({
         uuid: data.uuid,
@@ -139,6 +146,7 @@ export class CashboxRepository {
         transfer_id: data.transferId ?? null,
         charge_id: data.chargeId ?? null,
         partner_id: data.partnerId ?? null,
+        transfer_group_id: data.transferGroupId ?? null,
         transaction_type: data.transactionType,
         direction: data.direction,
         amount: data.amount,
@@ -146,7 +154,8 @@ export class CashboxRepository {
         reversed_transaction_id: data.reversedTransactionId ?? null,
         reversal_reason: data.reversalReason ?? null,
         created_by: data.createdBy,
-        sync_version: 1
+        sync_version: 1,
+        created_at: nowIso
       })
       .returning('id');
     return extractInsertId(res);
@@ -162,6 +171,32 @@ export class CashboxRepository {
       .where({ reversed_transaction_id: originalTxId })
       .first();
     return row ? mapTx(row) : null;
+  }
+
+  async listTransactionsByTransferGroup(transferGroupId: string, trx?: DbOrTrx): Promise<CashboxTransactionDto[]> {
+    const rows = await this.conn(trx)<CashboxTxRow>('cashbox_transactions')
+      .where({ transfer_group_id: transferGroupId })
+      .orderBy('id', 'asc');
+    return rows.map(mapTx);
+  }
+
+  async listAllTransactions(trx?: DbOrTrx): Promise<CashboxTransactionDto[]> {
+    const rows = await this.conn(trx)<CashboxTxRow>('cashbox_transactions')
+      .orderBy('id', 'asc');
+    return rows.map(mapTx);
+  }
+
+  async listTransactionsBeforeDate(
+    cashboxId: number,
+    beforeDateIso: string,
+    trx?: DbOrTrx
+  ): Promise<CashboxTransactionDto[]> {
+    const rows = await this.conn(trx)<CashboxTxRow>('cashbox_transactions')
+      .where({ cashbox_id: cashboxId })
+      .andWhere('created_at', '<', beforeDateIso)
+      .orderBy('created_at', 'asc')
+      .orderBy('id', 'asc');
+    return rows.map(mapTx);
   }
 
   async listTransactionsByCashbox(
@@ -191,7 +226,8 @@ export class CashboxRepository {
     const summary = computeLedgerBalance(
       cashbox.opening_balance,
       txs.map((t) => ({ direction: t.direction, amount: t.amount, transactionType: t.transactionType })),
-      dp
+      dp,
+      'cashbox'
     );
     return {
       id: cashbox.id,

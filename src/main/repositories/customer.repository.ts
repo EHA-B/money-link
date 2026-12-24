@@ -1,7 +1,13 @@
 import type { Knex } from 'knex';
 import type { CustomerDto } from '../../shared/types/domain.types';
 import type { PaginatedResult } from '../../shared/types/envelope';
-import { applyAllowlistedSort, extractInsertId, paginateQuery, type DbOrTrx } from './base.repository';
+import {
+  applyAllowlistedSort,
+  escapeLikePattern,
+  extractInsertId,
+  paginateQuery,
+  type DbOrTrx
+} from './base.repository';
 
 interface CustomerRow {
   id: number;
@@ -59,6 +65,7 @@ export class CustomerRepository {
     },
     trx?: DbOrTrx
   ): Promise<number> {
+    const nowIso = new Date().toISOString();
     const res = await this.conn(trx)('customers')
       .insert({
         uuid: data.uuid,
@@ -69,7 +76,9 @@ export class CustomerRepository {
         address: data.address,
         notes: data.notes,
         is_active: 1,
-        sync_version: 1
+        sync_version: 1,
+        created_at: nowIso,
+        updated_at: nowIso
       })
       .returning('id');
     return extractInsertId(res);
@@ -120,11 +129,12 @@ export class CustomerRepository {
       q.where('national_id', filters.nationalId);
     }
     if (filters.query) {
-      const pattern = `%${filters.query}%`;
+      const pattern = `%${escapeLikePattern(filters.query)}%`;
       q.andWhere((sub) => {
-        sub.where('full_name', 'like', pattern)
-          .orWhere('phone', 'like', pattern)
-          .orWhere('national_id', 'like', pattern);
+        sub
+          .whereRaw("full_name LIKE ? ESCAPE '\\'", [pattern])
+          .orWhereRaw("phone LIKE ? ESCAPE '\\'", [pattern])
+          .orWhereRaw("national_id LIKE ? ESCAPE '\\'", [pattern]);
       });
     }
     applyAllowlistedSort(q, filters.sortBy, filters.sortDir, SORT_COLUMNS, 'created_at', 'desc');

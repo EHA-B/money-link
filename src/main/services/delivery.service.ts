@@ -11,7 +11,7 @@ import { PartnerRepository } from '../repositories/partner.repository';
 import { ReferenceRepository } from '../repositories/reference.repository';
 import { TransferRepository } from '../repositories/transfer.repository';
 import { runIdempotent } from '../utils/idempotency';
-import { compareMoney, subMoney, toStorageString } from '../utils/money';
+import { compareMoney, subMoney, toNonNegativeStorageString, toStorageString } from '../utils/money';
 import { generateUuid } from '../utils/uuid';
 import { deliverTransferSchema } from '../validators/operations.validator';
 import { SyncOutboxService } from './sync/syncOutbox.service';
@@ -32,9 +32,12 @@ export class DeliveryService {
   ) {}
 
   /**
-   * Atomic transfer delivery (Rules 12, 13, 23, 32).
-   * - `delivered_by` is ALWAYS taken from the authenticated main-process session (Rule 23).
-   * - Delivery commission rules are NOT guessed (Rule 13): see TODO(BUSINESS_RULE) below.
+   * Atomic transfer delivery:
+   * - `delivered_by` is ALWAYS taken from the authenticated main-process session.
+   * - Receiver customer MUST match the transfer's designated receiver (when set).
+   * - Exactly ONE payout source is allowed (`cashboxId` XOR `deliveryPartnerId`).
+   * - Respects `feePaidBy` matrix accurately without charging partners for receiver/sender/center fees.
+   * - Consistent partner ledger sign: partner paying out on our behalf is CREDITED (`RECEIVED_FROM_PARTNER` IN).
    */
   async deliverTransfer(input: unknown): Promise<TransferDetailDto> {
     const user = this.session.requireCurrentUser();
@@ -42,12 +45,15 @@ export class DeliveryService {
     const parsed = deliverTransferSchema.parse(input);
 
     return withWriteTransaction(this.db, async (trx) => {
+      const tenantId = await this.refRepo.getSetting('tenant_id', trx);
       return runIdempotent(
         trx,
         {
           key: parsed.idempotencyKey,
           operation: 'TRANSFER_DELIVER',
-          requestPayload: parsed
+          requestPayload: parsed,
+          userId: user.id,
+          tenantId
         },
         async () => {
           // 1. Load transfer & verify state machine allows DELIVERED
@@ -66,13 +72,21 @@ export class DeliveryService {
             );
           }
 
-          // 2. Guard against duplicate delivery rows
+          // 2. Enforce designated receiver match
+          if (transfer.receiverCustomerId != null && parsed.receiverCustomerId !== transfer.receiverCustomerId) {
+            throw new AppError(
+              'VALIDATION_ERROR',
+              'Receiver customer does not match the transfer designated receiver'
+            );
+          }
+
+          // 3. Guard against duplicate delivery rows
           const existingDelivery = await this.transferRepo.findDeliveryByTransferId(transfer.id, trx);
           if (existingDelivery) {
             throw new AppError('TRANSFER_ALREADY_DELIVERED', 'Transfer already has a delivery record');
           }
 
-          // 3. Verify receiver & optional delivery partner
+          // 4. Verify receiver & optional delivery partner
           const receiver = await this.customerRepo.findById(parsed.receiverCustomerId, trx);
           if (!receiver || !receiver.isActive) {
             throw new AppError('CUSTOMER_NOT_FOUND', 'Receiver customer not found or inactive');
@@ -98,16 +112,20 @@ export class DeliveryService {
           }
 
           const transferAmountStr = toStorageString(transfer.destinationAmount, destCurr.decimalPlaces);
-          const deliveryFeeStr = toStorageString(parsed.deliveryFee, feeDecimals);
-
-          // 4. Confirm amount delivered without inventing undocumented commission rules (Rule 13).
-          // TODO(BUSINESS_RULE): Confirm exact office policy for deducting delivery_fee when fee_paid_by === 'RECEIVER'
-          // (whether receiver always pays separately or receives destination_amount - delivery_fee).
-          const amountDeliveredStr = parsed.amountDelivered != null
-            ? toStorageString(parsed.amountDelivered, destCurr.decimalPlaces)
-            : transferAmountStr;
+          const deliveryFeeStr = toNonNegativeStorageString(parsed.deliveryFee, feeDecimals, 'deliveryFee');
 
           const sameCurrencyFee = feeCurrId === transfer.destinationCurrencyId;
+          if (sameCurrencyFee && compareMoney(deliveryFeeStr, transferAmountStr) > 0) {
+            throw new AppError(
+              'VALIDATION_ERROR',
+              'deliveryFee cannot exceed transfer destinationAmount'
+            );
+          }
+
+          const amountDeliveredStr = parsed.amountDelivered != null
+            ? toNonNegativeStorageString(parsed.amountDelivered, destCurr.decimalPlaces, 'amountDelivered')
+            : transferAmountStr;
+
           const expectedNet = sameCurrencyFee
             ? toStorageString(subMoney(transferAmountStr, deliveryFeeStr, destCurr.decimalPlaces), destCurr.decimalPlaces)
             : null;
@@ -138,7 +156,7 @@ export class DeliveryService {
           const deliveryUuid = generateUuid();
           const now = new Date().toISOString();
 
-          // 5. Insert transfer_deliveries (deliveredBy strictly from session — Rule 23)
+          // 5. Insert transfer_deliveries (deliveredBy strictly from session)
           const deliveryId = await this.transferRepo.insertDelivery(
             {
               uuid: deliveryUuid,
@@ -161,7 +179,7 @@ export class DeliveryService {
             trx
           );
 
-          // 6. Optional direct cashbox payout (verified balance inside transaction)
+          // 6. Single payout source: either cashbox OR delivery partner (XOR enforced by validator)
           if (parsed.cashboxId != null) {
             const cashbox = await this.cashboxRepo.findRawById(parsed.cashboxId, trx);
             if (!cashbox) throw new AppError('CASHBOX_NOT_FOUND', 'Cashbox not found');
@@ -183,7 +201,7 @@ export class DeliveryService {
                 deviceId,
                 cashboxId: parsed.cashboxId,
                 transferId: transfer.id,
-                partnerId: parsed.deliveryPartnerId ?? null,
+                partnerId: null,
                 transactionType: 'TRANSFER_OUT',
                 direction: 'OUT',
                 amount: amountDeliveredStr,
@@ -192,9 +210,32 @@ export class DeliveryService {
               },
               trx
             );
+
+            // If receiver paid the delivery fee separately in cash (same currency), record revenue in cashbox
+            if (
+              compareMoney(deliveryFeeStr, 0) > 0 &&
+              parsed.feePaidBy === 'RECEIVER' &&
+              sameCurrencyFee &&
+              matchesFull
+            ) {
+              await this.cashboxRepo.insertTransaction(
+                {
+                  uuid: generateUuid(),
+                  deviceId,
+                  cashboxId: parsed.cashboxId,
+                  transferId: transfer.id,
+                  partnerId: null,
+                  transactionType: 'REVENUE',
+                  direction: 'IN',
+                  amount: deliveryFeeStr,
+                  description: `Delivery fee paid by receiver for ${transfer.transferNumber}`,
+                  createdBy: user.id
+                },
+                trx
+              );
+            }
           }
 
-          // 7. Partner ledger entry if delivered by external partner/agent
           if (parsed.deliveryPartnerId != null) {
             let acc = await this.partnerRepo.findAccountByPartnerAndCurrency(
               parsed.deliveryPartnerId,
@@ -214,25 +255,29 @@ export class DeliveryService {
               );
               acc = await this.partnerRepo.findAccountById(accId, trx);
             }
-            if (acc) {
-              await this.partnerRepo.insertTransaction(
-                {
-                  uuid: generateUuid(),
-                  deviceId,
-                  partnerAccountId: acc.id,
-                  transferId: transfer.id,
-                  transactionType: 'SENT_TO_PARTNER',
-                  direction: 'OUT',
-                  amount: amountDeliveredStr,
-                  description: `Delivery payout for ${transfer.transferNumber}`,
-                  createdBy: user.id
-                },
-                trx
-              );
-            }
+            if (!acc) throw new AppError('PARTNER_ACCOUNT_NOT_FOUND', 'Unable to resolve delivery partner account');
 
-            // Record delivery commission as separate ledger entry if fee > 0 and partner is owed/paying it
-            if (compareMoney(deliveryFeeStr, 0) > 0 && feeCurrId != null) {
+            // Partner paid out cash on our behalf -> we OWE the partner (credit IN)
+            await this.partnerRepo.insertTransaction(
+              {
+                uuid: generateUuid(),
+                deviceId,
+                partnerAccountId: acc.id,
+                transferId: transfer.id,
+                transactionType: 'RECEIVED_FROM_PARTNER',
+                direction: 'IN',
+                amount: amountDeliveredStr,
+                description: `Delivery payout credit for ${transfer.transferNumber}`,
+                createdBy: user.id
+              },
+              trx
+            );
+
+            // Apply feePaidBy matrix accurately:
+            // - PARTNER: partner bears the delivery fee -> EXPENSE (OUT) on partner account
+            // - CENTER / SENDER: we owe the partner the delivery commission -> REVENUE (IN) on partner account
+            // - RECEIVER: receiver pays directly (or netted from payout) -> do NOT debit partner
+            if (compareMoney(deliveryFeeStr, 0) > 0 && feeCurrId != null && parsed.feePaidBy !== 'RECEIVER') {
               let feeAcc = await this.partnerRepo.findAccountByPartnerAndCurrency(
                 parsed.deliveryPartnerId,
                 feeCurrId,
@@ -252,14 +297,15 @@ export class DeliveryService {
                 feeAcc = await this.partnerRepo.findAccountById(feeAccId, trx);
               }
               if (feeAcc) {
+                const isPartnerBorne = parsed.feePaidBy === 'PARTNER';
                 await this.partnerRepo.insertTransaction(
                   {
                     uuid: generateUuid(),
                     deviceId,
                     partnerAccountId: feeAcc.id,
                     transferId: transfer.id,
-                    transactionType: 'EXPENSE',
-                    direction: 'OUT',
+                    transactionType: isPartnerBorne ? 'EXPENSE' : 'REVENUE',
+                    direction: isPartnerBorne ? 'OUT' : 'IN',
                     amount: deliveryFeeStr,
                     description: `Delivery commission (${parsed.feePaidBy}) for ${transfer.transferNumber}`,
                     createdBy: user.id
@@ -270,7 +316,7 @@ export class DeliveryService {
             }
           }
 
-          // 8. Update transfer status + history
+          // 7. Update transfer status + history
           await this.transferRepo.updateStatus(transfer.id, deliveredStatus.id, trx);
           await this.transferRepo.insertStatusHistory(
             {
@@ -285,7 +331,7 @@ export class DeliveryService {
           const delivery = await this.transferRepo.findDeliveryByTransferId(transfer.id, trx);
           if (!delivery) throw new AppError('INTERNAL_ERROR', 'Failed to load created delivery');
 
-          // 9. Audit + sync outbox (masks national ID inside audit service)
+          // 8. Audit + sync outbox (masks national ID & phone inside audit service)
           await this.audit.record(trx, {
             userId: user.id,
             tableName: 'transfer_deliveries',

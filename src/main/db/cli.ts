@@ -1,6 +1,7 @@
+import fs from 'node:fs';
 import path from 'node:path';
 import { createPostgresKnex, createSqliteKnex } from './knex';
-import { initDatabase } from './dbManager';
+import { initDatabase, readAppliedMigrationsReadOnly } from './dbManager';
 import { StaticMigrationSource } from './migrations';
 import { runInitialSeed } from './seeds/01_initial_seed';
 
@@ -11,8 +12,29 @@ async function main(): Promise<void> {
     ? path.resolve(process.env.MONEY_LINK_DB_PATH)
     : path.resolve(process.cwd(), 'data', 'money-link.db');
 
-  const knex = dbUrl ? createPostgresKnex(dbUrl) : createSqliteKnex(dbFilePath);
   const migrationSource = new StaticMigrationSource();
+
+  if (command === 'status') {
+    const known = await migrationSource.getMigrations();
+    if (!dbUrl && !fs.existsSync(dbFilePath)) {
+      process.stdout.write(`Completed: []\nPending: ${JSON.stringify(known)}\n`);
+      return;
+    }
+    const statusKnex = dbUrl
+      ? createPostgresKnex(dbUrl)
+      : createSqliteKnex(dbFilePath, { readonly: true });
+    try {
+      const completed = await readAppliedMigrationsReadOnly(statusKnex);
+      const completedSet = new Set(completed);
+      const pending = known.filter((m) => !completedSet.has(m));
+      process.stdout.write(`Completed: ${JSON.stringify(completed)}\nPending: ${JSON.stringify(pending)}\n`);
+    } finally {
+      await statusKnex.destroy();
+    }
+    return;
+  }
+
+  const knex = dbUrl ? createPostgresKnex(dbUrl) : createSqliteKnex(dbFilePath);
 
   try {
     if (command === 'migrate') {
@@ -25,9 +47,6 @@ async function main(): Promise<void> {
     } else if (command === 'seed') {
       await runInitialSeed(knex);
       process.stdout.write('Seed complete.\n');
-    } else if (command === 'status') {
-      const [completed, pending] = await knex.migrate.list({ migrationSource });
-      process.stdout.write(`Completed: ${JSON.stringify(completed)}\nPending: ${JSON.stringify(pending)}\n`);
     } else {
       throw new Error(`Unknown db CLI command: ${command}`);
     }

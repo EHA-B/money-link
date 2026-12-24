@@ -121,14 +121,16 @@ export class CustomerService {
   }
 
   async getCustomerById(id: number): Promise<CustomerDto> {
-    this.session.requireCurrentUser();
+    const user = this.session.requireCurrentUser();
+    this.authz.requireAnyPermission(user, ['CUSTOMER_VIEW', 'CUSTOMER_CREATE', 'CUSTOMER_EDIT']);
     const dto = await this.customerRepo.findById(id);
     if (!dto) throw new AppError('CUSTOMER_NOT_FOUND', 'Customer not found');
     return dto;
   }
 
   async searchCustomers(input: unknown): Promise<PaginatedResult<CustomerDto>> {
-    this.session.requireCurrentUser();
+    const user = this.session.requireCurrentUser();
+    this.authz.requireAnyPermission(user, ['CUSTOMER_VIEW', 'CUSTOMER_CREATE', 'CUSTOMER_EDIT']);
     const parsed = searchCustomersSchema.parse(input ?? {});
     return this.customerRepo.search(parsed);
   }

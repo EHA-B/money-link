@@ -15,7 +15,16 @@ export function extractInsertId(result: unknown[]): number {
 }
 
 /**
- * Applies allowlisted sorting only (Rule 25 — prevents SQL injection via orderBy).
+ * Escapes SQL LIKE wildcards (`\`, `%`, `_`) so user search input is treated literally.
+ */
+export function escapeLikePattern(raw: string): string {
+  return raw.replace(/[\\%_]/g, '\\$&');
+}
+
+/**
+ * Applies allowlisted sorting only (prevents SQL injection via orderBy).
+ * When `numericColumns` includes the resolved column on SQLite (where decimals are stored as TEXT),
+ * orders by `CAST(col AS REAL)` so `'100.00'` sorts after `'20.00'`.
  */
 export function applyAllowlistedSort(
   qb: Knex.QueryBuilder,
@@ -23,10 +32,16 @@ export function applyAllowlistedSort(
   sortDir: 'asc' | 'desc' | undefined,
   allowedColumns: Readonly<Record<string, string>>,
   defaultColumn: string,
-  defaultDir: 'asc' | 'desc' = 'desc'
+  defaultDir: 'asc' | 'desc' = 'desc',
+  numericColumns?: ReadonlySet<string>
 ): void {
   const column = (sortBy && allowedColumns[sortBy]) || defaultColumn;
   const dir = sortDir === 'asc' || sortDir === 'desc' ? sortDir : defaultDir;
+  const clientName = String((qb as unknown as { client?: { config?: { client?: unknown } } }).client?.config?.client ?? '').toLowerCase();
+  if (numericColumns?.has(column) && clientName.includes('sqlite')) {
+    qb.orderByRaw(`CAST(${column} AS REAL) ${dir === 'asc' ? 'ASC' : 'DESC'}`);
+    return;
+  }
   qb.orderBy(column, dir);
 }
 

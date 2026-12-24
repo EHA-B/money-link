@@ -1,13 +1,20 @@
 import type { Knex } from 'knex';
 import type { InvoiceDto, InvoiceItemDto } from '../../shared/types/domain.types';
 import type { PaginatedResult } from '../../shared/types/envelope';
-import { applyAllowlistedSort, extractInsertId, paginateQuery, type DbOrTrx } from './base.repository';
+import {
+  applyAllowlistedSort,
+  escapeLikePattern,
+  extractInsertId,
+  paginateQuery,
+  type DbOrTrx
+} from './base.repository';
 
 interface InvoiceRow {
   id: number;
   uuid: string | null;
   invoice_number: string;
   customer_id: number | null;
+  customer_name?: string | null;
   transfer_id: number | null;
   shipment_id: number | null;
   invoice_date: string;
@@ -15,6 +22,8 @@ interface InvoiceRow {
   discount: string | number;
   total: string | number;
   currency_id: number;
+  currency_code?: string | null;
+  decimal_places?: number;
   status: string;
   created_by: number | null;
   created_at: string;
@@ -30,17 +39,20 @@ interface InvoiceItemRow {
 }
 
 const SORT_COLUMNS: Readonly<Record<string, string>> = {
-  id: 'id',
-  createdAt: 'created_at',
-  invoiceNumber: 'invoice_number',
-  total: 'total'
+  id: 'invoices.id',
+  createdAt: 'invoices.created_at',
+  invoiceNumber: 'invoices.invoice_number',
+  total: 'invoices.total'
 };
+
+const NUMERIC_SORT_COLUMNS = new Set(['invoices.total']);
 
 const mapInvoice = (r: InvoiceRow): InvoiceDto => ({
   id: r.id,
   uuid: r.uuid,
   invoiceNumber: r.invoice_number,
   customerId: r.customer_id,
+  customerName: r.customer_name ?? null,
   transferId: r.transfer_id,
   shipmentId: r.shipment_id,
   invoiceDate: String(r.invoice_date),
@@ -48,6 +60,7 @@ const mapInvoice = (r: InvoiceRow): InvoiceDto => ({
   discount: String(r.discount),
   total: String(r.total),
   currencyId: r.currency_id,
+  currencyCode: r.currency_code ?? null,
   status: r.status,
   createdBy: r.created_by,
   createdAt: String(r.created_at)
@@ -60,8 +73,22 @@ export class InvoiceRepository {
     return trx ?? this.db;
   }
 
+  private baseJoinedQuery(trx?: DbOrTrx) {
+    return this.conn(trx)('invoices')
+      .leftJoin('customers as c', 'invoices.customer_id', 'c.id')
+      .leftJoin('currencies as cur', 'invoices.currency_id', 'cur.id')
+      .select(
+        'invoices.*',
+        'c.full_name as customer_name',
+        'cur.code as currency_code',
+        'cur.decimal_places as decimal_places'
+      );
+  }
+
   async findById(id: number, includeItems = true, trx?: DbOrTrx): Promise<InvoiceDto | null> {
-    const row = await this.conn(trx)<InvoiceRow>('invoices').where({ id }).first();
+    const row = (await this.baseJoinedQuery(trx)
+      .where('invoices.id', id)
+      .first()) as InvoiceRow | undefined;
     if (!row) return null;
     const dto = mapInvoice(row);
     if (includeItems) {
@@ -78,6 +105,30 @@ export class InvoiceRepository {
       }));
     }
     return dto;
+  }
+
+  async listAllWithItemsForReconciliation(trx?: DbOrTrx): Promise<Array<InvoiceDto & { decimalPlaces: number }>> {
+    const rows = (await this.baseJoinedQuery(trx).orderBy('invoices.id', 'asc')) as InvoiceRow[];
+    if (rows.length === 0) return [];
+    const itemRows = await this.conn(trx)<InvoiceItemRow>('invoice_items').orderBy('id', 'asc');
+    const byInvoice = new Map<number, InvoiceItemDto[]>();
+    for (const i of itemRows) {
+      const list = byInvoice.get(i.invoice_id) ?? [];
+      list.push({
+        id: i.id,
+        invoiceId: i.invoice_id,
+        description: i.description,
+        quantity: String(i.quantity),
+        unitPrice: String(i.unit_price),
+        amount: String(i.amount)
+      });
+      byInvoice.set(i.invoice_id, list);
+    }
+    return rows.map((r) => ({
+      ...mapInvoice(r),
+      decimalPlaces: Number(r.decimal_places ?? 2),
+      items: byInvoice.get(r.id) ?? []
+    }));
   }
 
   async insert(
@@ -98,6 +149,7 @@ export class InvoiceRepository {
     trx?: DbOrTrx
   ): Promise<number> {
     const conn = this.conn(trx);
+    const nowIso = new Date().toISOString();
     const res = await conn('invoices')
       .insert({
         uuid: data.uuid,
@@ -106,13 +158,15 @@ export class InvoiceRepository {
         customer_id: data.customerId,
         transfer_id: data.transferId,
         shipment_id: data.shipmentId,
+        invoice_date: nowIso,
         subtotal: data.subtotal,
         discount: data.discount,
         total: data.total,
         currency_id: data.currencyId,
         status: 'ISSUED',
         created_by: data.createdBy,
-        sync_version: 1
+        sync_version: 1,
+        created_at: nowIso
       })
       .returning('id');
     const invoiceId = extractInsertId(res);
@@ -135,14 +189,42 @@ export class InvoiceRepository {
   }
 
   async search(
-    filters: { invoiceNumber?: string; status?: string; customerId?: number | null; page: number; pageSize: number; sortBy?: string; sortDir?: 'asc' | 'desc' },
+    filters: {
+      query?: string;
+      invoiceNumber?: string;
+      status?: string;
+      customerId?: number | null;
+      page: number;
+      pageSize: number;
+      sortBy?: string;
+      sortDir?: 'asc' | 'desc';
+    },
     trx?: DbOrTrx
   ): Promise<PaginatedResult<InvoiceDto>> {
-    const q = this.conn(trx)('invoices');
-    if (filters.invoiceNumber) q.where('invoice_number', 'like', `%${filters.invoiceNumber}%`);
-    if (filters.status) q.where('status', filters.status);
-    if (filters.customerId) q.where('customer_id', filters.customerId);
-    applyAllowlistedSort(q, filters.sortBy, filters.sortDir, SORT_COLUMNS, 'created_at', 'desc');
+    const q = this.baseJoinedQuery(trx);
+    if (filters.query) {
+      const pattern = `%${escapeLikePattern(filters.query)}%`;
+      q.andWhere((sub) => {
+        sub
+          .whereRaw("invoices.invoice_number LIKE ? ESCAPE '\\'", [pattern])
+          .orWhereRaw("c.full_name LIKE ? ESCAPE '\\'", [pattern]);
+      });
+    }
+    if (filters.invoiceNumber) {
+      const pattern = `%${escapeLikePattern(filters.invoiceNumber)}%`;
+      q.whereRaw("invoices.invoice_number LIKE ? ESCAPE '\\'", [pattern]);
+    }
+    if (filters.status) q.where('invoices.status', filters.status);
+    if (filters.customerId) q.where('invoices.customer_id', filters.customerId);
+    applyAllowlistedSort(
+      q,
+      filters.sortBy,
+      filters.sortDir,
+      SORT_COLUMNS,
+      'invoices.created_at',
+      'desc',
+      NUMERIC_SORT_COLUMNS
+    );
     return paginateQuery<InvoiceRow, InvoiceDto>(q, filters.page, filters.pageSize, mapInvoice);
   }
 }

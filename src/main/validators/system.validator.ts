@@ -9,6 +9,10 @@ export const backupVerifySchema = z.object({
   backupPath: z.string().trim().min(1).max(500)
 });
 
+export const backupRestoreSchema = z.object({
+  backupPath: z.string().trim().min(1).max(500)
+});
+
 export const auditListSchema = paginationSchema.extend({
   tableName: z.string().trim().max(100).optional(),
   recordId: positiveIntSchema.optional(),

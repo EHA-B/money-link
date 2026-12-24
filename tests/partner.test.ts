@@ -2,10 +2,10 @@ import { describe, expect, it } from 'vitest';
 import { setupTestContext } from './helpers';
 
 describe('Partner multi-currency accounts and settlements', () => {
-  it('isolates USD and EUR balances independently and pairs settlements with cashbox atomically', async () => {
+  it('isolates USD and EUR balances, pairs settlements atomically, reverses both sides, and enforces AND RBAC', async () => {
     const ctx = await setupTestContext();
     try {
-      const { partner, cashbox, reconciliation } = ctx.container.services;
+      const { partner, cashbox, reconciliation, transfer, customer, auth } = ctx.container.services;
 
       const xyz = await partner.createPartner({
         name: 'XYZ Exchange Office',
@@ -40,6 +40,7 @@ describe('Partner multi-currency accounts and settlements', () => {
       });
       expect(inflow.account.currentBalance).toBe('1500.00');
       expect((await cashbox.getCashboxBalance(usdBox.id)).currentBalance).toBe('3000.00');
+      expect(inflow.transaction.linkedCashboxTransactionId).toBe(inflow.cashboxTransaction?.id);
 
       // Currency mismatch between EUR partner account and USD cashbox must fail
       await expect(
@@ -51,19 +52,75 @@ describe('Partner multi-currency accounts and settlements', () => {
         })
       ).rejects.toMatchObject({ code: 'CURRENCY_MISMATCH' });
 
-      // Balances remain isolated
-      const balances = await partner.getPartnerBalances(xyz.id);
-      const usdBal = balances.find((b) => b.currencyId === ctx.usdId);
-      const eurBal = balances.find((b) => b.currencyId === ctx.eurId);
-      expect(usdBal?.currentBalance).toBe('1500.00');
-      expect(eurBal?.currentBalance).toBe('100.00');
+      // Standalone reversal from cashbox side on a partner-linked row must be rejected
+      await expect(
+        cashbox.reverseMovement({
+          transactionId: inflow.cashboxTransaction!.id,
+          reason: 'Should be blocked'
+        })
+      ).rejects.toMatchObject({ code: 'VALIDATION_ERROR' });
 
-      // Reversal restores partner balance
+      // Partner list includes accountsSummary without N+1
+      const listRes = await partner.listPartners({ page: 1, pageSize: 10 });
+      const xyzListed = listRes.rows.find((p) => p.id === xyz.id);
+      expect(xyzListed?.accountsSummary).toHaveLength(2);
+
+      // Reversal restores BOTH partner balance AND cashbox balance (no phantom $1,000!)
       const rev = await partner.reverseMovement({
         transactionId: inflow.transaction.id,
         reason: 'Duplicate receipt'
       });
       expect(rev.account.currentBalance).toBe('500.00');
+      expect((await cashbox.getCashboxBalance(usdBox.id)).currentBalance).toBe('2000.00');
+      expect(rev.cashboxReversal).toBeDefined();
+
+      // Incoming partner transfer + settlement nets cleanly to starting balance
+      const receiver = await customer.createCustomer({ fullName: 'Partner Recv Customer' });
+      const incoming = await transfer.createTransfer({
+        transferType: 'EXTERNAL',
+        senderPartnerId: xyz.id,
+        receiverCustomerId: receiver.id,
+        sourceCurrencyId: ctx.usdId,
+        destinationCurrencyId: ctx.usdId,
+        sourceAmount: '300.00'
+      });
+      expect(incoming.transfer.senderPartnerName).toBe('XYZ Exchange Office');
+      const afterIncoming = await partner.getPartnerBalances(xyz.id);
+      expect(afterIncoming.find((b) => b.currencyId === ctx.usdId)?.currentBalance).toBe('200.00');
+
+      await partner.recordMovement({
+        partnerAccountId: usdAcc.id,
+        transactionType: 'RECEIVED_FROM_PARTNER',
+        amount: '300.00',
+        cashboxId: usdBox.id,
+        description: 'Partner settles incoming transfer'
+      });
+      const afterSettle = await partner.getPartnerBalances(xyz.id);
+      expect(afterSettle.find((b) => b.currencyId === ctx.usdId)?.currentBalance).toBe('500.00');
+
+      // CASHIER (has CASHBOX_TRANSACTION_CREATE but NOT PARTNER_MANAGE) MUST be blocked from partner movements
+      const roles = await auth.listRoles();
+      const cashierRole = roles.find((r) => r.name === 'CASHIER')!;
+      await auth.createUser({
+        username: 'cashier_partner_test',
+        password: 'CashierPassword!1',
+        fullName: 'Cashier User',
+        roleIds: [cashierRole.id]
+      });
+      await auth.logout();
+      await auth.login({ username: 'cashier_partner_test', password: 'CashierPassword!1' });
+
+      await expect(
+        partner.recordMovement({
+          partnerAccountId: usdAcc.id,
+          transactionType: 'RECEIVED_FROM_PARTNER',
+          amount: '10.00',
+          cashboxId: usdBox.id
+        })
+      ).rejects.toMatchObject({ code: 'UNAUTHORIZED' });
+
+      await auth.logout();
+      await auth.login({ username: 'admin', password: 'TestPassword!123' });
 
       const report = await reconciliation.runIntegrityCheck();
       expect(report.healthy).toBe(true);

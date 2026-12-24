@@ -10,6 +10,7 @@ export interface UserRow {
   full_name: string;
   phone: string | null;
   is_active: number;
+  must_change_password?: number;
   created_at: string;
   updated_at: string;
 }
@@ -28,6 +29,13 @@ interface PermissionRow {
   description: string | null;
 }
 
+export interface LoginAttemptRow {
+  username_key: string;
+  failed_attempts: number;
+  locked_until: string | null;
+  updated_at: string;
+}
+
 export class UserRepository {
   constructor(private readonly db: Knex) {}
 
@@ -36,7 +44,10 @@ export class UserRepository {
   }
 
   async findRawByUsername(username: string, trx?: DbOrTrx): Promise<UserRow | undefined> {
-    return this.conn(trx)<UserRow>('users').where({ username }).first();
+    const normalized = username.trim().toLowerCase();
+    return this.conn(trx)<UserRow>('users')
+      .whereRaw('LOWER(TRIM(username)) = ?', [normalized])
+      .first();
   }
 
   async findRawById(id: number, trx?: DbOrTrx): Promise<UserRow | undefined> {
@@ -65,7 +76,7 @@ export class UserRepository {
           .select('permissions.code')
       : [];
 
-    // password_hash is NEVER exposed in DTOs (Rule 49)
+    // password_hash is NEVER exposed in DTOs
     return {
       id: row.id,
       uuid: row.uuid,
@@ -73,6 +84,7 @@ export class UserRepository {
       fullName: row.full_name,
       phone: row.phone,
       isActive: Number(row.is_active) === 1,
+      mustChangePassword: Number(row.must_change_password ?? 0) === 1,
       createdAt: String(row.created_at),
       updatedAt: String(row.updated_at),
       roles: roleRows.map((r) => r.name),
@@ -106,6 +118,33 @@ export class UserRepository {
     return result;
   }
 
+  async getRoleNamesByIds(roleIds: number[], trx?: DbOrTrx): Promise<string[]> {
+    if (roleIds.length === 0) return [];
+    const rows = await this.conn(trx)<RoleRow>('roles').whereIn('id', roleIds).select('name');
+    return rows.map((r) => r.name);
+  }
+
+  async getPermissionCodesForRoles(roleIds: number[], trx?: DbOrTrx): Promise<string[]> {
+    if (roleIds.length === 0) return [];
+    const rows = await this.conn(trx)<PermissionRow>('permissions')
+      .join('role_permissions', 'permissions.id', 'role_permissions.permission_id')
+      .whereIn('role_permissions.role_id', roleIds)
+      .distinct('permissions.code')
+      .select('permissions.code');
+    return rows.map((r) => r.code);
+  }
+
+  async countActiveAdmins(trx?: DbOrTrx): Promise<number> {
+    const row = await this.conn(trx)('users')
+      .join('user_roles', 'users.id', 'user_roles.user_id')
+      .join('roles', 'user_roles.role_id', 'roles.id')
+      .where('users.is_active', 1)
+      .andWhere('roles.name', 'ADMIN')
+      .countDistinct<{ cnt: string | number }>('users.id as cnt')
+      .first();
+    return Number(row?.cnt ?? 0);
+  }
+
   async countRolesByIds(roleIds: number[], trx?: DbOrTrx): Promise<number> {
     const row = await this.conn(trx)('roles')
       .whereIn('id', roleIds)
@@ -122,19 +161,24 @@ export class UserRepository {
       passwordHash: string;
       fullName: string;
       phone: string | null;
+      mustChangePassword?: boolean;
     },
     trx?: DbOrTrx
   ): Promise<number> {
+    const nowIso = new Date().toISOString();
     const res = await this.conn(trx)('users')
       .insert({
         uuid: data.uuid,
         device_id: data.deviceId,
-        username: data.username,
+        username: data.username.trim().toLowerCase(),
         password_hash: data.passwordHash,
         full_name: data.fullName,
         phone: data.phone,
         is_active: 1,
-        sync_version: 1
+        must_change_password: data.mustChangePassword ? 1 : 0,
+        sync_version: 1,
+        created_at: nowIso,
+        updated_at: nowIso
       })
       .returning('id');
     return extractInsertId(res);
@@ -142,7 +186,13 @@ export class UserRepository {
 
   async updateUser(
     id: number,
-    patch: { full_name?: string; phone?: string | null; is_active?: number; password_hash?: string },
+    patch: {
+      full_name?: string;
+      phone?: string | null;
+      is_active?: number;
+      password_hash?: string;
+      must_change_password?: number;
+    },
     trx?: DbOrTrx
   ): Promise<void> {
     await this.conn(trx)('users')
@@ -159,5 +209,36 @@ export class UserRepository {
     for (const roleId of [...new Set(roleIds)]) {
       await conn('user_roles').insert({ user_id: userId, role_id: roleId });
     }
+  }
+
+  // DB-persisted login attempt lockout
+  async getLoginAttempt(usernameKey: string, trx?: DbOrTrx): Promise<LoginAttemptRow | undefined> {
+    return this.conn(trx)<LoginAttemptRow>('login_attempts')
+      .where({ username_key: usernameKey })
+      .first();
+  }
+
+  async upsertLoginAttempt(
+    data: { usernameKey: string; failedAttempts: number; lockedUntil: string | null },
+    trx?: DbOrTrx
+  ): Promise<void> {
+    const nowIso = new Date().toISOString();
+    await this.conn(trx)('login_attempts')
+      .insert({
+        username_key: data.usernameKey,
+        failed_attempts: data.failedAttempts,
+        locked_until: data.lockedUntil,
+        updated_at: nowIso
+      })
+      .onConflict('username_key')
+      .merge({
+        failed_attempts: data.failedAttempts,
+        locked_until: data.lockedUntil,
+        updated_at: nowIso
+      });
+  }
+
+  async clearLoginAttempt(usernameKey: string, trx?: DbOrTrx): Promise<void> {
+    await this.conn(trx)('login_attempts').where({ username_key: usernameKey }).delete();
   }
 }

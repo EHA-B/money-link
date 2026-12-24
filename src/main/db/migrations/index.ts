@@ -1,10 +1,12 @@
 import type { Knex } from 'knex';
 import * as initialSchema from './20261223000100_initial_schema';
 import * as syncAndLedgerHardening from './20261223000200_sync_and_ledger_hardening';
+import * as hardeningAndSequences from './20261224000300_hardening_and_sequences';
 
 const MIGRATIONS: Record<string, Knex.Migration> = {
   '20261223000100_initial_schema': initialSchema,
-  '20261223000200_sync_and_ledger_hardening': syncAndLedgerHardening
+  '20261223000200_sync_and_ledger_hardening': syncAndLedgerHardening,
+  '20261224000300_hardening_and_sequences': hardeningAndSequences
 };
 
 /**

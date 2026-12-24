@@ -13,7 +13,7 @@ import { AuditRepository, NotificationRepository } from './repositories/system.r
 import { TransferRepository } from './repositories/transfer.repository';
 import { UserRepository } from './repositories/user.repository';
 import { AuthService } from './services/auth.service';
-import { BackupService } from './services/backup.service';
+import { BackupService, type BackupServiceOptions } from './services/backup.service';
 import { CashboxService } from './services/cashbox.service';
 import { CustomerService } from './services/customer.service';
 import { DeliveryService } from './services/delivery.service';
@@ -64,10 +64,10 @@ export interface BackendContainer {
 }
 
 /**
- * Dependency injection container — zero global singletons (APP_BLUEPRINT.md §8 #5).
+ * Dependency injection container — zero global singletons.
  * Shared by Electron main process and automated Vitest suites.
  */
-export function createBackendContainer(db: Knex): BackendContainer {
+export function createBackendContainer(db: Knex, options: BackupServiceOptions = {}): BackendContainer {
   const session = new SessionService();
   const authz = new AuthorizationService();
   const audit = new AuditService();
@@ -113,11 +113,11 @@ export function createBackendContainer(db: Knex): BackendContainer {
       cashbox: new CashboxService(db, cashbox, reference, session, authz, audit, syncOutbox),
       transfer: new TransferService(db, transfer, customer, partner, cashbox, reference, session, authz, audit, syncOutbox),
       delivery: new DeliveryService(db, transfer, customer, partner, cashbox, reference, session, authz, audit, syncOutbox),
-      shipment: new ShipmentService(db, shipment, reference, session, authz, audit, syncOutbox),
+      shipment: new ShipmentService(db, shipment, reference, session, authz, audit, syncOutbox, cashbox),
       invoice: new InvoiceService(db, invoice, reference, session, authz, audit, syncOutbox),
-      reconciliation: new ReconciliationService(db, cashbox, partner, transfer, session, authz),
-      backup: new BackupService(db, session, authz, audit),
-      systemQuery: new SystemQueryService(auditRepo, notification, session, authz),
+      reconciliation: new ReconciliationService(db, cashbox, partner, transfer, session, authz, invoice, shipment),
+      backup: new BackupService(db, session, authz, audit, options),
+      systemQuery: new SystemQueryService(auditRepo, notification, session, authz, db, cashbox, partner),
       syncOutbox,
       syncEngine
     }

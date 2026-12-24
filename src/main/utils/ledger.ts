@@ -1,11 +1,11 @@
-import Decimal from 'decimal.js';
+import type Decimal from 'decimal.js';
 import { AppError } from '../../shared/errors';
 import type {
   CashboxTransactionType,
   LedgerDirection,
   PartnerTransactionType
 } from '../../shared/types/domain.types';
-import { toDecimal, toStorageString } from './money';
+import { MoneyDecimal, toDecimal, toStorageString } from './money';
 
 const CASHBOX_IN_TYPES: ReadonlySet<CashboxTransactionType> = new Set([
   'OPENING_BALANCE',
@@ -31,14 +31,54 @@ const PARTNER_OUT_TYPES: ReadonlySet<PartnerTransactionType> = new Set([
   'EXPENSE'
 ]);
 
+export function assertValidLedgerDirection(
+  ledgerKind: 'cashbox' | 'partner',
+  txType: string,
+  direction: string
+): asserts direction is LedgerDirection {
+  if (direction !== 'IN' && direction !== 'OUT') {
+    throw new AppError('VALIDATION_ERROR', `Invalid ledger direction: ${String(direction)}`);
+  }
+
+  if (ledgerKind === 'cashbox') {
+    const typed = txType as CashboxTransactionType;
+    if (typed === 'TRANSFER_IN' || typed === 'REVENUE' || typed === 'PARTNER_IN') {
+      if (direction !== 'IN') {
+        throw new AppError('VALIDATION_ERROR', `Cashbox transaction ${txType} must have direction IN`);
+      }
+    } else if (CASHBOX_OUT_TYPES.has(typed)) {
+      if (direction !== 'OUT') {
+        throw new AppError('VALIDATION_ERROR', `Cashbox transaction ${txType} must have direction OUT`);
+      }
+    }
+  } else {
+    const typed = txType as PartnerTransactionType;
+    if (typed === 'RECEIVED_FROM_PARTNER' || typed === 'REVENUE') {
+      if (direction !== 'IN') {
+        throw new AppError('VALIDATION_ERROR', `Partner transaction ${txType} must have direction IN`);
+      }
+    } else if (PARTNER_OUT_TYPES.has(typed)) {
+      if (direction !== 'OUT') {
+        throw new AppError('VALIDATION_ERROR', `Partner transaction ${txType} must have direction OUT`);
+      }
+    }
+  }
+}
+
 export function resolveCashboxDirection(
   txType: CashboxTransactionType,
   explicitDirection?: LedgerDirection
 ): LedgerDirection {
   if (CASHBOX_IN_TYPES.has(txType)) {
-    return 'IN';
+    if (explicitDirection && explicitDirection !== 'IN' && txType !== 'OPENING_BALANCE') {
+      throw new AppError('VALIDATION_ERROR', `Cashbox transaction ${txType} requires direction IN`);
+    }
+    return explicitDirection ?? 'IN';
   }
   if (CASHBOX_OUT_TYPES.has(txType)) {
+    if (explicitDirection && explicitDirection !== 'OUT') {
+      throw new AppError('VALIDATION_ERROR', `Cashbox transaction ${txType} requires direction OUT`);
+    }
     return 'OUT';
   }
   if (txType === 'ADJUSTMENT' || txType === 'REVERSAL') {
@@ -58,9 +98,15 @@ export function resolvePartnerDirection(
   explicitDirection?: LedgerDirection
 ): LedgerDirection {
   if (PARTNER_IN_TYPES.has(txType)) {
-    return 'IN';
+    if (explicitDirection && explicitDirection !== 'IN' && txType !== 'OPENING_BALANCE') {
+      throw new AppError('VALIDATION_ERROR', `Partner transaction ${txType} requires direction IN`);
+    }
+    return explicitDirection ?? 'IN';
   }
   if (PARTNER_OUT_TYPES.has(txType)) {
+    if (explicitDirection && explicitDirection !== 'OUT') {
+      throw new AppError('VALIDATION_ERROR', `Partner transaction ${txType} requires direction OUT`);
+    }
     return 'OUT';
   }
   if (txType === 'ADJUSTMENT' || txType === 'REVERSAL') {
@@ -93,24 +139,34 @@ export interface ComputedLedgerSummary {
 
 /**
  * Single source of truth balance calculation from append-only ledger rows.
- * Note: OPENING_BALANCE rows are NOT double-counted against the passed openingBalance
- * when `hasOpeningBalanceRow` is avoided; callers store opening balance on the parent
- * row AND we sum only non-OPENING_BALANCE ledger rows unless explicitly requested.
+ * - Validates every row's direction (and type compatibility when `ledgerKind` is provided).
+ * - Never double-counts OPENING_BALANCE: if the ledger rows contain an OPENING_BALANCE row,
+ *   the ledger row is the single source of truth; otherwise falls back to `openingBalance`.
  */
 export function computeLedgerBalance(
   openingBalance: string | number | Decimal,
   rows: ReadonlyArray<LedgerEntryLike>,
-  decimalPlaces = 2
+  decimalPlaces = 2,
+  ledgerKind?: 'cashbox' | 'partner'
 ): ComputedLedgerSummary {
-  let totalIn = new Decimal(0);
-  let totalOut = new Decimal(0);
-  let running = toDecimal(openingBalance, 'openingBalance');
+  const hasOpeningRow = rows.some((r) => r.transactionType === 'OPENING_BALANCE');
+  let totalIn = new MoneyDecimal(0);
+  let totalOut = new MoneyDecimal(0);
+  let running = hasOpeningRow ? new MoneyDecimal(0) : toDecimal(openingBalance, 'openingBalance');
 
   for (const row of rows) {
+    if (ledgerKind && row.transactionType) {
+      assertValidLedgerDirection(ledgerKind, row.transactionType, row.direction);
+    } else if (row.direction !== 'IN' && row.direction !== 'OUT') {
+      throw new AppError('VALIDATION_ERROR', `Invalid ledger direction: ${String(row.direction)}`);
+    }
+
+    const amt = toDecimal(row.amount, 'ledgerAmount');
     if (row.transactionType === 'OPENING_BALANCE') {
+      running = row.direction === 'IN' ? running.plus(amt) : running.minus(amt);
       continue;
     }
-    const amt = toDecimal(row.amount, 'ledgerAmount');
+
     if (row.direction === 'IN') {
       totalIn = totalIn.plus(amt);
       running = running.plus(amt);
