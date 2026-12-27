@@ -112,6 +112,7 @@ export interface UserDto {
   fullName: string;
   phone: string | null;
   isActive: boolean;
+  mustChangePassword?: boolean;
   createdAt: string;
   updatedAt: string;
   roles: string[];
@@ -175,6 +176,13 @@ export interface CustomerDto {
   updatedAt: string;
 }
 
+export interface ExternalPartnerAccountSummaryDto {
+  accountId: number;
+  currencyId: number;
+  currencyCode?: string;
+  currentBalance: string;
+}
+
 export interface ExternalPartnerDto {
   id: number;
   uuid: string | null;
@@ -188,6 +196,7 @@ export interface ExternalPartnerDto {
   isActive: boolean;
   createdAt: string;
   updatedAt: string;
+  accountsSummary?: ExternalPartnerAccountSummaryDto[];
 }
 
 export interface PartnerAccountDto {
@@ -207,6 +216,7 @@ export interface PartnerAccountTransactionDto {
   partnerAccountId: number;
   transferId: number | null;
   chargeId: number | null;
+  linkedCashboxTransactionId?: number | null;
   transactionType: PartnerTransactionType;
   direction: LedgerDirection;
   amount: string;
@@ -252,6 +262,7 @@ export interface CashboxTransactionDto {
   transferId: number | null;
   chargeId: number | null;
   partnerId: number | null;
+  transferGroupId?: string | null;
   transactionType: CashboxTransactionType;
   direction: LedgerDirection;
   amount: string;
@@ -272,8 +283,13 @@ export interface TransferDto {
   senderPartnerId: number | null;
   onBehalfOfCustomerId: number | null;
   receiverCustomerId: number | null;
+  senderCustomerName?: string | null;
+  senderPartnerName?: string | null;
+  receiverCustomerName?: string | null;
   sourceCurrencyId: number;
   destinationCurrencyId: number;
+  sourceCurrencyCode?: string | null;
+  destinationCurrencyCode?: string | null;
   sourceAmount: string;
   exchangeRate: string;
   destinationAmount: string;
@@ -346,6 +362,10 @@ export interface ShipmentDto {
   senderPartnerId: number | null;
   receiverCustomerId: number | null;
   externalPartnerId: number | null;
+  senderCustomerName?: string | null;
+  senderPartnerName?: string | null;
+  receiverCustomerName?: string | null;
+  externalPartnerName?: string | null;
   origin: string | null;
   destination: string | null;
   description: string | null;
@@ -353,6 +373,7 @@ export interface ShipmentDto {
   quantity: number;
   shippingFee: string;
   currencyId: number | null;
+  currencyCode?: string | null;
   statusId: number;
   statusCode?: string;
   transferId: number | null;
@@ -392,6 +413,7 @@ export interface InvoiceDto {
   uuid: string | null;
   invoiceNumber: string;
   customerId: number | null;
+  customerName?: string | null;
   transferId: number | null;
   shipmentId: number | null;
   invoiceDate: string;
@@ -399,6 +421,7 @@ export interface InvoiceDto {
   discount: string;
   total: string;
   currencyId: number;
+  currencyCode?: string | null;
   status: string;
   createdBy: number | null;
   createdAt: string;
@@ -420,6 +443,8 @@ export interface NotificationDto {
 export interface AuditLogDto {
   id: number;
   userId: number | null;
+  username?: string | null;
+  userFullName?: string | null;
   tableName: string;
   recordId: number | null;
   action: string;
@@ -458,6 +483,7 @@ export interface ReconciliationReportDto {
     statusCode: string;
     issues: string[];
   }>;
+  systemIssues?: string[];
   healthy: boolean;
 }
 
@@ -466,6 +492,70 @@ export interface BackupResultDto {
   sizeBytes: number;
   createdAt: string;
   integrityCheck: string;
+  sha256?: string;
+}
+
+export interface BackupVerificationResultDto {
+  valid: boolean;
+  integrityCheck: string;
+  foreignKeyViolations: number;
+  missingTables: string[];
+  sha256?: string;
+}
+
+export interface RestoreBackupResultDto {
+  restoredFrom: string;
+  safetyBackupPath: string;
+  sha256: string;
+  restoredAt: string;
+}
+
+export interface DashboardSummaryDto {
+  generatedAt: string;
+  counts: {
+    customers: number;
+    partners: number;
+    transfersTotal: number;
+    transfersPending: number;
+    transfersReady: number;
+    transfersDelivered: number;
+    shipmentsActive: number;
+    invoicesIssued: number;
+  };
+  cashboxes: Array<{
+    cashboxId: number;
+    name: string;
+    currencyId: number;
+    currencyCode?: string;
+    currentBalance: string;
+  }>;
+  partnerBalancesByCurrency?: Array<{
+    currencyId: number;
+    currencyCode?: string;
+    totalBalance: string;
+  }>;
+}
+
+export interface SyncPushResultDto {
+  attempted: number;
+  synced: number;
+  conflicts: number;
+  failed: number;
+}
+
+export interface SyncPullRecordDto {
+  entityTable: string;
+  entityUuid: string;
+  operation: 'UPSERT' | 'DELETE';
+  payload: Record<string, unknown>;
+  syncVersion: number;
+  updatedAt: string;
+}
+
+export interface SyncPullResultDto {
+  records: SyncPullRecordDto[];
+  nextCursor: string;
+  hasMore: boolean;
 }
 
 export interface SyncStatusDto {
@@ -499,12 +589,22 @@ export interface SyncConflictDto {
 
 export interface CashboxStatementDto {
   cashbox: CashboxDto;
+  openingBalanceBeforeFromDate?: string;
   entries: CashboxTransactionDto[];
+  total?: number;
+  page?: number;
+  pageSize?: number;
+  totalPages?: number;
 }
 
 export interface PartnerStatementDto {
   account: PartnerAccountDto;
+  openingBalanceBeforeFromDate?: string;
   entries: PartnerAccountTransactionDto[];
+  total?: number;
+  page?: number;
+  pageSize?: number;
+  totalPages?: number;
 }
 
 export type ColorMode = 'light' | 'dark';
@@ -605,8 +705,10 @@ export interface WindowMoneyLinkApi {
   };
   system: {
     reconcile: () => Promise<IpcResponse<ReconciliationReportDto>>;
-    createBackup: (targetPath: string) => Promise<IpcResponse<BackupResultDto>>;
-    verifyBackup: (backupPath: string) => Promise<IpcResponse<{ valid: boolean; integrityCheck: string; foreignKeyViolations: number; missingTables: string[] }>>;
+    getDashboardSummary: () => Promise<IpcResponse<DashboardSummaryDto>>;
+    createBackup: (targetPath?: string) => Promise<IpcResponse<BackupResultDto>>;
+    verifyBackup: (backupPath?: string) => Promise<IpcResponse<BackupVerificationResultDto>>;
+    restoreBackup: (backupPath?: string) => Promise<IpcResponse<RestoreBackupResultDto>>;
     listAuditLogs: (filters?: unknown) => Promise<IpcResponse<PaginatedResult<AuditLogDto>>>;
     listNotifications: (unreadOnly?: boolean) => Promise<IpcResponse<NotificationDto[]>>;
     markNotificationRead: (id: number) => Promise<IpcResponse<{ updated: boolean }>>;
@@ -614,8 +716,8 @@ export interface WindowMoneyLinkApi {
   sync: {
     getStatus: () => Promise<IpcResponse<SyncStatusDto>>;
     setEdition: (input: unknown) => Promise<IpcResponse<SyncStatusDto>>;
-    push: (input?: unknown) => Promise<IpcResponse<unknown>>;
-    pull: (input?: unknown) => Promise<IpcResponse<unknown>>;
+    push: (input?: unknown) => Promise<IpcResponse<SyncPushResultDto>>;
+    pull: (input?: unknown) => Promise<IpcResponse<SyncPullResultDto>>;
     listConflicts: (onlyOpen?: boolean) => Promise<IpcResponse<SyncConflictDto[]>>;
     resolveConflict: (input: unknown) => Promise<IpcResponse<SyncConflictDto>>;
   };

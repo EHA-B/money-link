@@ -1,74 +1,197 @@
-import React, { useState } from 'react';
-import { Users, FileText, PlusCircle, Eye, EyeOff, Trash2, Printer, Search, Ban } from 'lucide-react';
+import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import {
+  Users, FileText, PlusCircle, Eye, EyeOff, Trash2, Printer, Search, Ban, Pencil, ChevronLeft, ChevronRight
+} from 'lucide-react';
 import { Modal, StatusBadge, EmptyState } from '../components/ui';
 import { BrandLogo } from '../components/BrandLogo';
 import { api } from '../services/api';
 import { formatApiError } from '../lib/errorMessages';
 import { chunkIdentifier, formatDateTime, formatMoney, maskNationalId } from '../lib/format';
-import type { AppLocale, CurrencyDto, CustomerDto, InvoiceDto, TransferDto } from '../types/api';
+import type { AppLocale, CurrencyDto, CustomerDto, InvoiceDto, ShipmentDto, TransferDto, UserDto } from '../types/api';
+
+const PAGE_SIZE = 20;
 
 export function CustomersInvoicesPage({
   locale,
+  user,
   customers,
   invoices,
   currencies,
   transfers,
+  shipments,
   onRefreshAll,
   onToast
 }: {
   locale: AppLocale;
+  user: UserDto;
   customers: CustomerDto[];
   invoices: InvoiceDto[];
   currencies: CurrencyDto[];
   transfers: TransferDto[];
+  shipments: ShipmentDto[];
   onRefreshAll: () => Promise<void>;
   onToast: (tone: 'success' | 'error' | 'info', msg: string) => void;
 }) {
   const isAr = locale === 'ar';
+  const perms = useMemo(() => new Set(user.permissions ?? []), [user.permissions]);
+  const isAdmin = user.roles.includes('ADMIN');
+  const canCreateCust = isAdmin || perms.has('CUSTOMER_CREATE');
+  const canEditCust = isAdmin || perms.has('CUSTOMER_EDIT');
+  const canManageInv = isAdmin || perms.has('INVOICE_MANAGE');
+
   const [tab, setTab] = useState<'customers' | 'invoices'>('customers');
   const [search, setSearch] = useState('');
+  const [includeInactiveCust, setIncludeInactiveCust] = useState(false);
+  const [custPage, setCustPage] = useState(1);
+  const [custRows, setCustRows] = useState<CustomerDto[]>(customers);
+  const [custTotal, setCustTotal] = useState(customers.length);
+  const [custTotalPages, setCustTotalPages] = useState(1);
+
+  const [invSearch, setInvSearch] = useState('');
+  const [invStatus, setInvStatus] = useState('');
+  const [invPage, setInvPage] = useState(1);
+  const [invRows, setInvRows] = useState<InvoiceDto[]>(invoices);
+  const [invTotal, setInvTotal] = useState(invoices.length);
+  const [invTotalPages, setInvTotalPages] = useState(1);
+
   const [revealedIds, setRevealedIds] = useState<Record<number, boolean>>({});
 
   const [custModal, setCustModal] = useState(false);
+  const [editCustomer, setEditCustomer] = useState<CustomerDto | null>(null);
+  const [deactivateTarget, setDeactivateTarget] = useState<CustomerDto | null>(null);
   const [cName, setCName] = useState('');
   const [cPhone, setCPhone] = useState('');
   const [cNationalId, setCNationalId] = useState('');
   const [cAddress, setCAddress] = useState('');
   const [cNotes, setCNotes] = useState('');
+  const [cActive, setCActive] = useState(true);
 
   const [invModal, setInvModal] = useState(false);
   const [invCustomerId, setInvCustomerId] = useState('');
   const [invTransferId, setInvTransferId] = useState('');
+  const [invShipmentId, setInvShipmentId] = useState('');
   const [invCurrencyId, setInvCurrencyId] = useState(String(currencies[0]?.id ?? ''));
   const [invDiscount, setInvDiscount] = useState('0');
   const [invItems, setInvItems] = useState<Array<{ description: string; quantity: string; unitPrice: string }>>([
     { description: isAr ? 'رسوم خدمة حوالة مالية' : 'Transfer service fee', quantity: '1', unitPrice: '25' }
   ]);
   const [viewInvoice, setViewInvoice] = useState<InvoiceDto | null>(null);
-  // Dedicated confirmation modal replacing native browser prompt (psy-5 anti-habituation rule)
   const [cancelInvTarget, setCancelInvTarget] = useState<InvoiceDto | null>(null);
   const [cancelInvReason, setCancelInvReason] = useState('');
 
   const custById = new Map(customers.map((c) => [c.id, c]));
   const currById = new Map(currencies.map((c) => [c.id, c]));
 
-  const filteredCustomers = customers.filter((c) => {
-    const q = search.trim().toLowerCase();
-    if (!q) return true;
-    return c.fullName.toLowerCase().includes(q) || (c.phone ?? '').includes(q) || (c.nationalId ?? '').includes(q);
-  });
+  const fetchCustomers = useCallback(async () => {
+    try {
+      const res = await api.customers.search({
+        ...(search.trim() ? { query: search.trim() } : {}),
+        includeInactive: includeInactiveCust,
+        page: custPage,
+        pageSize: PAGE_SIZE
+      });
+      setCustRows(res.rows);
+      setCustTotal(res.total);
+      setCustTotalPages(res.totalPages);
+    } catch (err) {
+      onToast('error', formatApiError(err, locale));
+    }
+  }, [search, includeInactiveCust, custPage, locale, onToast]);
+
+  const fetchInvoices = useCallback(async () => {
+    try {
+      const res = await api.invoices.search({
+        ...(invSearch.trim() ? { query: invSearch.trim() } : {}),
+        ...(invStatus ? { status: invStatus } : {}),
+        page: invPage,
+        pageSize: PAGE_SIZE
+      });
+      setInvRows(res.rows);
+      setInvTotal(res.total);
+      setInvTotalPages(res.totalPages);
+    } catch (err) {
+      onToast('error', formatApiError(err, locale));
+    }
+  }, [invSearch, invStatus, invPage, locale, onToast]);
+
+  useEffect(() => {
+    void fetchCustomers();
+  }, [fetchCustomers, customers]);
+
+  useEffect(() => {
+    void fetchInvoices();
+  }, [fetchInvoices, invoices]);
 
   const subtotal = invItems.reduce((s, i) => s + Number(i.quantity || 0) * Number(i.unitPrice || 0), 0);
   const total = Math.max(0, subtotal - Number(invDiscount || 0));
+
+  async function openEditCustomer(c: CustomerDto) {
+    try {
+      const fresh = await api.customers.getById(c.id);
+      setEditCustomer(fresh);
+      setCName(fresh.fullName);
+      setCPhone(fresh.phone ?? '');
+      setCNationalId(fresh.nationalId ?? '');
+      setCAddress(fresh.address ?? '');
+      setCNotes(fresh.notes ?? '');
+      setCActive(fresh.isActive);
+    } catch (err) {
+      onToast('error', formatApiError(err, locale));
+    }
+  }
 
   async function handleCreateCustomer(e: React.FormEvent) {
     e.preventDefault();
     try {
       await api.customers.create({ fullName: cName, phone: cPhone || undefined, nationalId: cNationalId || undefined, address: cAddress || undefined, notes: cNotes || undefined });
       await onRefreshAll();
+      await fetchCustomers();
       setCustModal(false);
       setCName(''); setCPhone(''); setCNationalId(''); setCAddress(''); setCNotes('');
       onToast('success', isAr ? 'تمت إضافة العميل بنجاح' : 'Customer created');
+    } catch (err) {
+      onToast('error', formatApiError(err, locale));
+    }
+  }
+
+  async function handleUpdateCustomer(e: React.FormEvent) {
+    e.preventDefault();
+    if (!editCustomer) return;
+    try {
+      await api.customers.update({
+        id: editCustomer.id,
+        fullName: cName.trim(),
+        phone: cPhone.trim() || null,
+        nationalId: cNationalId.trim() || null,
+        address: cAddress.trim() || null,
+        notes: cNotes.trim() || null,
+        isActive: cActive
+      });
+      await onRefreshAll();
+      await fetchCustomers();
+      setEditCustomer(null);
+      onToast('success', isAr ? 'تم تحديث بيانات العميل' : 'Customer updated');
+    } catch (err) {
+      onToast('error', formatApiError(err, locale));
+    }
+  }
+
+  async function handleDeactivateCustomer() {
+    if (!deactivateTarget) return;
+    try {
+      await api.customers.deactivate(deactivateTarget.id);
+      await onRefreshAll();
+      await fetchCustomers();
+      setDeactivateTarget(null);
+      onToast('info', isAr ? 'تم إيقاف العميل' : 'Customer deactivated');
+    } catch (err) {
+      onToast('error', formatApiError(err, locale));
+    }
+  }
+
+  async function handleOpenInvoice(id: number) {
+    try {
+      setViewInvoice(await api.invoices.getById(id));
     } catch (err) {
       onToast('error', formatApiError(err, locale));
     }
@@ -80,12 +203,15 @@ export function CustomersInvoicesPage({
       const created = await api.invoices.create({
         ...(invCustomerId ? { customerId: Number(invCustomerId) } : {}),
         ...(invTransferId ? { transferId: Number(invTransferId) } : {}),
+        ...(invShipmentId ? { shipmentId: Number(invShipmentId) } : {}),
         currencyId: Number(invCurrencyId || currencies[0]?.id),
         discount: invDiscount || '0',
         items: invItems.filter((i) => i.description.trim())
       });
       await onRefreshAll();
+      await fetchInvoices();
       setInvModal(false);
+      setInvShipmentId('');
       setViewInvoice(created);
       onToast('success', isAr ? `تم إصدار الفاتورة ${created.invoiceNumber}` : `Invoice issued`);
     } catch (err) {
@@ -102,6 +228,7 @@ export function CustomersInvoicesPage({
       setCancelInvTarget(null);
       setCancelInvReason('');
       await onRefreshAll();
+      await fetchInvoices();
       onToast('info', isAr ? 'تم إلغاء الفاتورة وتوثيق السبب' : 'Invoice cancelled');
     } catch (err) {
       onToast('error', formatApiError(err, locale));
@@ -113,12 +240,16 @@ export function CustomersInvoicesPage({
       <div className="flex flex-wrap items-center justify-between gap-3">
         <h1 className="text-[22px] font-bold">{isAr ? 'العملاء والفواتير' : 'Customers & Invoices'}</h1>
         <div className="flex gap-2">
-          <button type="button" onClick={() => setCustModal(true)} className="tm-btn-secondary flex items-center gap-1.5 text-[12px]">
-            <Users className="h-4 w-4" /> {isAr ? 'عميل جديد' : 'Customer'}
-          </button>
-          <button type="button" onClick={() => { setInvCurrencyId(String(currencies[0]?.id ?? '')); setInvModal(true); }} className="tm-btn-primary flex items-center gap-1.5">
-            <PlusCircle className="h-4 w-4" /> {isAr ? 'فاتورة جديدة' : 'New Invoice'}
-          </button>
+          {canCreateCust && (
+            <button type="button" onClick={() => { setCName(''); setCPhone(''); setCNationalId(''); setCAddress(''); setCNotes(''); setCustModal(true); }} className="tm-btn-secondary flex items-center gap-1.5 text-[12px]">
+              <Users className="h-4 w-4" /> {isAr ? 'عميل جديد' : 'Customer'}
+            </button>
+          )}
+          {canManageInv && (
+            <button type="button" onClick={() => { setInvCurrencyId(String(currencies[0]?.id ?? '')); setInvModal(true); }} className="tm-btn-primary flex items-center gap-1.5">
+              <PlusCircle className="h-4 w-4" /> {isAr ? 'فاتورة جديدة' : 'New Invoice'}
+            </button>
+          )}
         </div>
       </div>
 
@@ -130,7 +261,7 @@ export function CustomersInvoicesPage({
             className="flex min-h-[34px] items-center gap-1.5 px-3.5 text-[12px] font-semibold"
             style={{ borderRadius: '2px', backgroundColor: tab === 'customers' ? 'var(--bg-surface)' : 'transparent', color: tab === 'customers' ? 'var(--text-primary)' : 'var(--text-muted)' }}
           >
-            <Users className="h-3.5 w-3.5" /> {isAr ? `العملاء (${customers.length})` : `Customers (${customers.length})`}
+            <Users className="h-3.5 w-3.5" /> {isAr ? `العملاء (${custTotal})` : `Customers (${custTotal})`}
           </button>
           <button
             type="button"
@@ -138,21 +269,39 @@ export function CustomersInvoicesPage({
             className="flex min-h-[34px] items-center gap-1.5 px-3.5 text-[12px] font-semibold"
             style={{ borderRadius: '2px', backgroundColor: tab === 'invoices' ? 'var(--bg-surface)' : 'transparent', color: tab === 'invoices' ? 'var(--text-primary)' : 'var(--text-muted)' }}
           >
-            <FileText className="h-3.5 w-3.5" /> {isAr ? `الفواتير (${invoices.length})` : `Invoices (${invoices.length})`}
+            <FileText className="h-3.5 w-3.5" /> {isAr ? `الفواتير (${invTotal})` : `Invoices (${invTotal})`}
           </button>
         </div>
 
-        {tab === 'customers' && (
-          <div className="relative min-w-[240px]">
-            <Search className="pointer-events-none absolute top-1/2 start-3 h-4 w-4 -translate-y-1/2" style={{ color: 'var(--text-muted)' }} />
-            <input className="tm-input w-full ps-9 text-[13px]" style={{ minHeight: '36px' }} placeholder={isAr ? 'بحث بالاسم، الهاتف أو الهوية...' : 'Search name, phone, ID...'} value={search} onChange={(e) => setSearch(e.target.value)} />
+        {tab === 'customers' ? (
+          <div className="flex flex-wrap items-center gap-2">
+            <label className="flex items-center gap-1.5 text-[12px]" style={{ color: 'var(--text-secondary)' }}>
+              <input type="checkbox" checked={includeInactiveCust} onChange={(e) => { setIncludeInactiveCust(e.target.checked); setCustPage(1); }} />
+              <span>{isAr ? 'إظهار الموقوفين' : 'Include inactive'}</span>
+            </label>
+            <div className="relative min-w-[220px]">
+              <Search className="pointer-events-none absolute top-1/2 start-3 h-4 w-4 -translate-y-1/2" style={{ color: 'var(--text-muted)' }} />
+              <input className="tm-input w-full ps-9 text-[13px]" style={{ minHeight: '36px' }} placeholder={isAr ? 'بحث بالاسم، الهاتف أو الهوية...' : 'Search name, phone, ID...'} value={search} onChange={(e) => { setSearch(e.target.value); setCustPage(1); }} />
+            </div>
+          </div>
+        ) : (
+          <div className="flex flex-wrap items-center gap-2">
+            <select className="tm-input text-[12px]" style={{ minHeight: '36px' }} value={invStatus} onChange={(e) => { setInvStatus(e.target.value); setInvPage(1); }}>
+              <option value="">{isAr ? 'كل الحالات' : 'All Statuses'}</option>
+              <option value="ISSUED">{isAr ? 'صادرة' : 'Issued'}</option>
+              <option value="CANCELLED">{isAr ? 'ملغاة' : 'Cancelled'}</option>
+            </select>
+            <div className="relative min-w-[200px]">
+              <Search className="pointer-events-none absolute top-1/2 start-3 h-4 w-4 -translate-y-1/2" style={{ color: 'var(--text-muted)' }} />
+              <input className="tm-input w-full ps-9 text-[13px]" style={{ minHeight: '36px' }} placeholder={isAr ? 'رقم الفاتورة...' : 'Invoice #...'} value={invSearch} onChange={(e) => { setInvSearch(e.target.value); setInvPage(1); }} />
+            </div>
           </div>
         )}
       </div>
 
       {tab === 'customers' ? (
         <div className="tm-sheet overflow-hidden">
-          {filteredCustomers.length === 0 ? (
+          {custRows.length === 0 ? (
             <div className="p-5"><EmptyState title={isAr ? 'لا يوجد عملاء' : 'No customers'} description={isAr ? 'أضف أول عميل للبدء.' : 'Add your first customer.'} /></div>
           ) : (
             <div className="overflow-x-auto">
@@ -164,10 +313,11 @@ export function CustomersInvoicesPage({
                     <th className="px-4 py-2.5 text-start font-semibold">{isAr ? 'الهوية الوطنية' : 'National ID'}</th>
                     <th className="px-4 py-2.5 text-start font-semibold">{isAr ? 'العنوان' : 'Address'}</th>
                     <th className="px-4 py-2.5 text-start font-semibold">{isAr ? 'الحالة' : 'Status'}</th>
+                    <th className="px-4 py-2.5 text-end font-semibold">{isAr ? 'إجراءات' : 'Actions'}</th>
                   </tr>
                 </thead>
                 <tbody>
-                  {filteredCustomers.map((c) => {
+                  {custRows.map((c) => {
                     const shown = Boolean(revealedIds[c.id]);
                     return (
                       <tr key={c.id} className="tm-table-row">
@@ -185,17 +335,44 @@ export function CustomersInvoicesPage({
                         </td>
                         <td className="px-4 text-[12px]" style={{ color: 'var(--text-muted)' }}>{c.address ?? '—'}</td>
                         <td className="px-4"><StatusBadge label={c.isActive ? (isAr ? 'نشط' : 'Active') : (isAr ? 'موقوف' : 'Inactive')} tone={c.isActive ? 'success' : 'neutral'} /></td>
+                        <td className="whitespace-nowrap px-4 text-end">
+                          {canEditCust && (
+                            <div className="inline-flex gap-1.5">
+                              <button type="button" onClick={() => void openEditCustomer(c)} className="tm-btn-secondary flex h-8 w-8 items-center justify-center px-0" style={{ minHeight: '30px' }} title={isAr ? 'تعديل العميل' : 'Edit customer'}>
+                                <Pencil className="h-3.5 w-3.5" />
+                              </button>
+                              {c.isActive && (
+                                <button type="button" onClick={() => setDeactivateTarget(c)} className="tm-btn-secondary flex h-8 w-8 items-center justify-center px-0" style={{ minHeight: '30px', color: 'var(--state-danger)' }} title={isAr ? 'إيقاف العميل' : 'Deactivate customer'}>
+                                  <Ban className="h-3.5 w-3.5" />
+                                </button>
+                              )}
+                            </div>
+                          )}
+                        </td>
                       </tr>
                     );
                   })}
                 </tbody>
               </table>
+              {custTotalPages > 1 && (
+                <div className="flex items-center justify-between border-t px-4 py-2.5 text-[12px]" style={{ borderColor: 'var(--border-hairline)', color: 'var(--text-muted)' }}>
+                  <span>{isAr ? `صفحة ${custPage} من ${custTotalPages} (${custTotal} عميل)` : `Page ${custPage} of ${custTotalPages}`}</span>
+                  <div className="flex gap-1.5">
+                    <button type="button" disabled={custPage <= 1} onClick={() => setCustPage((p) => p - 1)} className="tm-btn-secondary flex h-8 w-8 items-center justify-center px-0 disabled:opacity-40" style={{ minHeight: '32px' }}>
+                      <ChevronRight className="h-4 w-4" />
+                    </button>
+                    <button type="button" disabled={custPage >= custTotalPages} onClick={() => setCustPage((p) => p + 1)} className="tm-btn-secondary flex h-8 w-8 items-center justify-center px-0 disabled:opacity-40" style={{ minHeight: '32px' }}>
+                      <ChevronLeft className="h-4 w-4" />
+                    </button>
+                  </div>
+                </div>
+              )}
             </div>
           )}
         </div>
       ) : (
         <div className="tm-sheet overflow-hidden">
-          {invoices.length === 0 ? (
+          {invRows.length === 0 ? (
             <div className="p-5"><EmptyState title={isAr ? 'لا توجد فواتير' : 'No invoices yet'} description={isAr ? 'أصدر فاتورة رسوم خدمات أو شحن.' : 'Issue your first invoice.'} /></div>
           ) : (
             <div className="overflow-x-auto">
@@ -211,17 +388,17 @@ export function CustomersInvoicesPage({
                   </tr>
                 </thead>
                 <tbody>
-                  {invoices.map((inv) => {
+                  {invRows.map((inv) => {
                     const curr = currById.get(inv.currencyId);
                     return (
                       <tr key={inv.id} className="tm-table-row">
                         <td className="tm-code px-4 text-[12px] font-semibold" style={{ color: 'var(--brand-ink)' }}>{inv.invoiceNumber}</td>
-                        <td className="px-4">{inv.customerId ? (custById.get(inv.customerId)?.fullName ?? `#${inv.customerId}`) : '—'}</td>
-                        <td className="px-4 text-end"><span className="tm-amount font-bold">{formatMoney(inv.total, curr?.code)}</span></td>
+                        <td className="px-4">{inv.customerName ?? (inv.customerId ? (custById.get(inv.customerId)?.fullName ?? `#${inv.customerId}`) : '—')}</td>
+                        <td className="px-4 text-end"><span className="tm-amount font-bold">{formatMoney(inv.total, inv.currencyCode ?? curr?.code)}</span></td>
                         <td className="px-4"><StatusBadge label={inv.status === 'ISSUED' ? (isAr ? 'صادرة' : 'Issued') : (isAr ? 'ملغاة' : 'Cancelled')} tone={inv.status === 'ISSUED' ? 'success' : 'danger'} /></td>
                         <td className="px-4 text-[12px]" style={{ color: 'var(--text-muted)' }}>{formatDateTime(inv.invoiceDate, locale)}</td>
                         <td className="px-4 text-end">
-                          <button type="button" onClick={async () => setViewInvoice(await api.invoices.getById(inv.id))} className="tm-btn-secondary px-2.5 text-[12px]" style={{ minHeight: '30px' }}>
+                          <button type="button" onClick={() => void handleOpenInvoice(inv.id)} className="tm-btn-secondary px-2.5 text-[12px]" style={{ minHeight: '30px' }}>
                             {isAr ? 'فتح / طباعة' : 'Open'}
                           </button>
                         </td>
@@ -230,6 +407,19 @@ export function CustomersInvoicesPage({
                   })}
                 </tbody>
               </table>
+              {invTotalPages > 1 && (
+                <div className="flex items-center justify-between border-t px-4 py-2.5 text-[12px]" style={{ borderColor: 'var(--border-hairline)', color: 'var(--text-muted)' }}>
+                  <span>{isAr ? `صفحة ${invPage} من ${invTotalPages} (${invTotal} فاتورة)` : `Page ${invPage} of ${invTotalPages}`}</span>
+                  <div className="flex gap-1.5">
+                    <button type="button" disabled={invPage <= 1} onClick={() => setInvPage((p) => p - 1)} className="tm-btn-secondary flex h-8 w-8 items-center justify-center px-0 disabled:opacity-40" style={{ minHeight: '32px' }}>
+                      <ChevronRight className="h-4 w-4" />
+                    </button>
+                    <button type="button" disabled={invPage >= invTotalPages} onClick={() => setInvPage((p) => p + 1)} className="tm-btn-secondary flex h-8 w-8 items-center justify-center px-0 disabled:opacity-40" style={{ minHeight: '32px' }}>
+                      <ChevronLeft className="h-4 w-4" />
+                    </button>
+                  </div>
+                </div>
+              )}
             </div>
           )}
         </div>
@@ -249,9 +439,39 @@ export function CustomersInvoicesPage({
         </form>
       </Modal>
 
+      <Modal open={Boolean(editCustomer)} onClose={() => setEditCustomer(null)} title={isAr ? 'تعديل بيانات العميل' : 'Edit Customer'} maxWidth="max-w-md">
+        <form onSubmit={handleUpdateCustomer} className="space-y-3">
+          <input className="tm-input w-full" placeholder={isAr ? 'الاسم الكامل *' : 'Full Name *'} value={cName} onChange={(e) => setCName(e.target.value)} required />
+          <input className="tm-input tm-code w-full" placeholder={isAr ? 'رقم الهاتف' : 'Phone'} value={cPhone} onChange={(e) => setCPhone(e.target.value)} />
+          <input className="tm-input tm-code w-full" placeholder={isAr ? 'رقم الهوية / الجواز' : 'National ID'} value={cNationalId} onChange={(e) => setCNationalId(e.target.value)} />
+          <input className="tm-input w-full" placeholder={isAr ? 'العنوان' : 'Address'} value={cAddress} onChange={(e) => setCAddress(e.target.value)} />
+          <input className="tm-input w-full" placeholder={isAr ? 'ملاحظات' : 'Notes'} value={cNotes} onChange={(e) => setCNotes(e.target.value)} />
+          <label className="flex items-center gap-2 text-[13px]">
+            <input type="checkbox" checked={cActive} onChange={(e) => setCActive(e.target.checked)} />
+            <span>{isAr ? 'عميل نشط' : 'Active'}</span>
+          </label>
+          <div className="flex justify-end gap-2 pt-2">
+            <button type="button" onClick={() => setEditCustomer(null)} className="tm-btn-secondary">{isAr ? 'إلغاء' : 'Cancel'}</button>
+            <button type="submit" className="tm-btn-primary">{isAr ? 'حفظ التعديلات' : 'Save'}</button>
+          </div>
+        </form>
+      </Modal>
+
+      <Modal open={Boolean(deactivateTarget)} onClose={() => setDeactivateTarget(null)} title={isAr ? `إيقاف العميل: ${deactivateTarget?.fullName ?? ''}` : 'Deactivate Customer'} tone="danger" maxWidth="max-w-md">
+        <div className="space-y-4">
+          <p className="text-[13px]" style={{ color: 'var(--text-secondary)' }}>
+            {isAr ? 'سيتم إيقاف العميل دون حذف سجلاته وحوالاته السابقة.' : 'Customer will be deactivated without deleting historical records.'}
+          </p>
+          <div className="flex justify-end gap-2">
+            <button type="button" autoFocus onClick={() => setDeactivateTarget(null)} className="tm-btn-secondary">{isAr ? 'تراجع' : 'Keep Active'}</button>
+            <button type="button" onClick={() => void handleDeactivateCustomer()} className="tm-btn-danger">{isAr ? 'تأكيد الإيقاف' : 'Deactivate'}</button>
+          </div>
+        </div>
+      </Modal>
+
       <Modal open={invModal} onClose={() => setInvModal(false)} title={isAr ? 'إصدار فاتورة خدمات' : 'Issue Invoice'} maxWidth="max-w-2xl">
         <form onSubmit={handleCreateInvoice} className="space-y-4">
-          <div className="grid gap-3 sm:grid-cols-3">
+          <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
             <select className="tm-input text-[12px]" value={invCustomerId} onChange={(e) => setInvCustomerId(e.target.value)}>
               <option value="">{isAr ? '— اختر العميل —' : '— Customer —'}</option>
               {customers.filter((c) => c.isActive).map((c) => <option key={c.id} value={c.id}>{c.fullName}</option>)}
@@ -259,6 +479,10 @@ export function CustomersInvoicesPage({
             <select className="tm-input text-[12px]" value={invTransferId} onChange={(e) => setInvTransferId(e.target.value)}>
               <option value="">{isAr ? '— حوالة مرتبطة —' : '— Linked Transfer —'}</option>
               {transfers.slice(0, 20).map((t) => <option key={t.id} value={t.id}>{t.transferNumber}</option>)}
+            </select>
+            <select className="tm-input text-[12px]" value={invShipmentId} onChange={(e) => setInvShipmentId(e.target.value)}>
+              <option value="">{isAr ? '— شحنة مرتبطة —' : '— Linked Shipment —'}</option>
+              {shipments.slice(0, 20).map((s) => <option key={s.id} value={s.id}>{s.trackingNumber}</option>)}
             </select>
             <select className="tm-input text-[12px]" value={invCurrencyId} onChange={(e) => setInvCurrencyId(e.target.value)}>
               {currencies.filter((c) => c.isActive).map((c) => <option key={c.id} value={c.id}>{c.code}</option>)}
@@ -350,11 +574,11 @@ export function CustomersInvoicesPage({
               </table>
               <div className="mt-3 space-y-1 text-end">
                 <div>{isAr ? 'الخصم:' : 'Discount:'} <span className="tm-code">{formatMoney(viewInvoice.discount)}</span></div>
-                <div className="text-[15px] font-bold">{isAr ? 'الإجمالي المستحق:' : 'Total Due:'} <span className="tm-code">{formatMoney(viewInvoice.total, currById.get(viewInvoice.currencyId)?.code)}</span></div>
+                <div className="text-[15px] font-bold">{isAr ? 'الإجمالي المستحق:' : 'Total Due:'} <span className="tm-code">{formatMoney(viewInvoice.total, viewInvoice.currencyCode ?? currById.get(viewInvoice.currencyId)?.code)}</span></div>
               </div>
             </div>
             <div className="flex justify-between gap-2">
-              {viewInvoice.status === 'ISSUED' ? (
+              {canManageInv && viewInvoice.status === 'ISSUED' ? (
                 <button
                   type="button"
                   onClick={() => { setCancelInvTarget(viewInvoice); setCancelInvReason(''); }}
@@ -373,7 +597,6 @@ export function CustomersInvoicesPage({
         )}
       </Modal>
 
-      {/* Dedicated Danger Modal for invoice cancellation */}
       <Modal
         open={Boolean(cancelInvTarget)}
         onClose={() => setCancelInvTarget(null)}

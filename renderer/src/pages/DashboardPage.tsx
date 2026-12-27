@@ -3,7 +3,7 @@ import { ShieldCheck, AlertTriangle, ArrowUpLeft, ArrowLeft, Database, Clock } f
 import { StatusBadge, EmptyState } from '../components/ui';
 import { formatMoney, hoursSince, TRANSFER_STATUS_META } from '../lib/format';
 import type {
-  AppLocale, CashboxDto, CurrencyDto, CustomerDto, ExchangeRateDto, ExternalPartnerDto,
+  AppLocale, CashboxDto, CurrencyDto, CustomerDto, DashboardSummaryDto, ExchangeRateDto, ExternalPartnerDto,
   PageKey, ReconciliationReportDto, SyncStatusDto, TransferDto
 } from '../types/api';
 
@@ -16,6 +16,7 @@ export function DashboardPage({
   customers,
   partners,
   reconcile,
+  dashboardSummary,
   balancesMasked,
   onNavigate,
   onOpenTransfer,
@@ -32,6 +33,7 @@ export function DashboardPage({
   partners: ExternalPartnerDto[];
   reconcile: ReconciliationReportDto | null;
   syncStatus: SyncStatusDto | null;
+  dashboardSummary: DashboardSummaryDto | null;
   balancesMasked: boolean;
   onNavigate: (p: PageKey) => void;
   onOpenTransfer: (transferId: number) => void;
@@ -73,8 +75,12 @@ export function DashboardPage({
   }, [cashboxes, transfers, currById]);
 
   const readyQueue = transfers.filter((t) => t.statusCode === 'READY');
-  const pendingCount = transfers.filter((t) => t.statusCode === 'PENDING' || t.statusCode === 'PROCESSING').length;
-  const deliveredCount = transfers.filter((t) => t.statusCode === 'DELIVERED').length;
+  const readyCount = dashboardSummary?.counts.transfersReady ?? readyQueue.length;
+  const pendingCount = dashboardSummary?.counts.transfersPending ?? transfers.filter((t) => t.statusCode === 'PENDING' || t.statusCode === 'PROCESSING').length;
+  const deliveredCount = dashboardSummary?.counts.transfersDelivered ?? transfers.filter((t) => t.statusCode === 'DELIVERED').length;
+  const shipmentsActiveCount = dashboardSummary?.counts.shipmentsActive;
+  const invoicesIssuedCount = dashboardSummary?.counts.invoicesIssued;
+  const partnerBalances = dashboardSummary?.partnerBalancesByCurrency ?? [];
 
   const resolveSender = (t: TransferDto) => {
     if (t.senderCustomerId) return custById.get(t.senderCustomerId)?.fullName ?? `#${t.senderCustomerId}`;
@@ -204,11 +210,11 @@ export function DashboardPage({
         )}
       </section>
 
-      {/* Compact status counts */}
+      {/* Compact server-backed status counts */}
       <div className="flex flex-wrap items-center gap-x-5 gap-y-2 border-y px-4 py-2 text-[13px]" style={{ backgroundColor: 'var(--bg-surface)', borderColor: 'var(--border-hairline)' }}>
         <button type="button" onClick={() => onNavigate('transfers')} className="flex items-center gap-1.5 hover:underline">
           <span style={{ color: 'var(--text-muted)' }}>{isAr ? 'جاهز:' : 'Ready:'}</span>
-          <span className="tm-amount font-bold">{readyQueue.length}</span>
+          <span className="tm-amount font-bold">{readyCount}</span>
         </button>
         <span className="h-3.5 w-px" style={{ backgroundColor: 'var(--border-hairline)' }} />
         <button type="button" onClick={() => onNavigate('transfers')} className="flex items-center gap-1.5 hover:underline">
@@ -220,7 +226,68 @@ export function DashboardPage({
           <span style={{ color: 'var(--text-muted)' }}>{isAr ? 'مُسلّم:' : 'Delivered:'}</span>
           <span className="tm-amount font-bold">{deliveredCount}</span>
         </button>
+        {shipmentsActiveCount !== undefined && (
+          <>
+            <span className="h-3.5 w-px" style={{ backgroundColor: 'var(--border-hairline)' }} />
+            <button type="button" onClick={() => onNavigate('shipments')} className="flex items-center gap-1.5 hover:underline">
+              <span style={{ color: 'var(--text-muted)' }}>{isAr ? 'شحنات نشطة:' : 'Active Shipments:'}</span>
+              <span className="tm-amount font-bold">{shipmentsActiveCount}</span>
+            </button>
+          </>
+        )}
+        {invoicesIssuedCount !== undefined && (
+          <>
+            <span className="h-3.5 w-px" style={{ backgroundColor: 'var(--border-hairline)' }} />
+            <button type="button" onClick={() => onNavigate('customers')} className="flex items-center gap-1.5 hover:underline">
+              <span style={{ color: 'var(--text-muted)' }}>{isAr ? 'فواتير صادرة:' : 'Invoices:'}</span>
+              <span className="tm-amount font-bold">{invoicesIssuedCount}</span>
+            </button>
+          </>
+        )}
       </div>
+
+      {partnerBalances.length > 0 && (
+        <section aria-label={isAr ? 'صافي أرصدة الشركاء' : 'Partner Net Balances'}>
+          <div className="mb-2 flex items-center justify-between">
+            <h2 className="text-[12px] font-semibold" style={{ color: 'var(--text-muted)' }}>
+              {isAr ? 'صافي أرصدة الشركاء حسب العملة' : 'Partner Net Balances by Currency'}
+            </h2>
+            <button
+              type="button"
+              onClick={() => onNavigate('partners')}
+              className="flex items-center gap-1 text-[12px] font-semibold hover:underline"
+              style={{ color: 'var(--brand-ink)' }}
+            >
+              <span>{isAr ? 'الشركاء' : 'Partners'}</span>
+              <ArrowUpLeft className="h-3.5 w-3.5" />
+            </button>
+          </div>
+          <div className="tm-verdict-strip">
+            {partnerBalances.map((pb) => {
+              const curr = currById.get(pb.currencyId);
+              const code = pb.currencyCode ?? curr?.code ?? `#${pb.currencyId}`;
+              return (
+                <button
+                  key={pb.currencyId}
+                  type="button"
+                  onClick={() => onNavigate('partners')}
+                  className="tm-verdict-cell text-start hover:bg-[var(--bg-surface-hover)]"
+                >
+                  <div className="flex items-baseline justify-between gap-2">
+                    <span className="text-[12px] font-semibold" style={{ color: 'var(--text-secondary)' }}>
+                      {curr?.name ?? code}
+                    </span>
+                    <span className="tm-code text-[12px]" style={{ color: 'var(--text-muted)' }}>{code}</span>
+                  </div>
+                  <div className="tm-amount mt-1.5 text-[20px] font-bold leading-tight">
+                    {formatMoney(pb.totalBalance, undefined, curr?.decimalPlaces ?? 2, balancesMasked)}
+                  </div>
+                </button>
+              );
+            })}
+          </div>
+        </section>
+      )}
 
       {/* Main Split: Ready Queue (8) + FX Board (4) */}
       <div className="grid gap-6 xl:grid-cols-12">

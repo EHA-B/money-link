@@ -2,7 +2,7 @@ import React, { useEffect, useRef, useState } from 'react';
 import {
   LayoutDashboard, ArrowLeftRight, Vault, Building2, Package, Users, Coins, ShieldCheck,
   Search, PlusCircle, Sun, Moon, LogOut, Eye, EyeOff, Database, WifiOff, Cloud, Globe2,
-  Rows3, Contrast, SlidersHorizontal
+  Rows3, Contrast, SlidersHorizontal, Bell, KeyRound
 } from 'lucide-react';
 import { BrandLockup } from './BrandLogo';
 import { isElectronBridge } from '../services/api';
@@ -39,6 +39,8 @@ export function AppShell({
   locale,
   onToggleLocale,
   onOpenCommand,
+  onOpenChangePassword,
+  unreadNotificationsCount = 0,
   onQuickNewTransfer,
   onLogout,
   onSeedDemo,
@@ -62,6 +64,8 @@ export function AppShell({
   locale: AppLocale;
   onToggleLocale: () => void;
   onOpenCommand: () => void;
+  onOpenChangePassword: () => void;
+  unreadNotificationsCount?: number;
   onQuickNewTransfer: () => void;
   onLogout: () => void;
   onSeedDemo: () => void;
@@ -104,8 +108,8 @@ export function AppShell({
       titleEn: 'Operations',
       items: [
         { key: 'dashboard', labelAr: 'الرئيسية', labelEn: 'Overview', icon: <LayoutDashboard className="h-[17px] w-[17px]" strokeWidth={1.75} /> },
-        { key: 'transfers', labelAr: 'الحوالات', labelEn: 'Transfers', icon: <ArrowLeftRight className="h-[17px] w-[17px]" strokeWidth={1.75} />, badge: readyTransfersCount || undefined },
-        { key: 'shipments', labelAr: 'الشحنات', labelEn: 'Shipments', icon: <Package className="h-[17px] w-[17px]" strokeWidth={1.75} />, requiresAnyPerm: ['SHIPMENT_MANAGE'] }
+        { key: 'transfers', labelAr: 'الحوالات', labelEn: 'Transfers', icon: <ArrowLeftRight className="h-[17px] w-[17px]" strokeWidth={1.75} />, badge: readyTransfersCount || undefined, requiresAnyPerm: ['TRANSFER_VIEW', 'TRANSFER_CREATE', 'TRANSFER_EDIT', 'TRANSFER_DELIVER', 'TRANSFER_CANCEL'] },
+        { key: 'shipments', labelAr: 'الشحنات', labelEn: 'Shipments', icon: <Package className="h-[17px] w-[17px]" strokeWidth={1.75} />, requiresAnyPerm: ['SHIPMENT_VIEW', 'SHIPMENT_MANAGE'] }
       ]
     },
     {
@@ -114,7 +118,7 @@ export function AppShell({
       items: [
         { key: 'cashboxes', labelAr: 'الصناديق', labelEn: 'Cashboxes', icon: <Vault className="h-[17px] w-[17px]" strokeWidth={1.75} />, requiresAnyPerm: ['CASHBOX_VIEW'] },
         { key: 'partners', labelAr: 'الشركاء', labelEn: 'Partners', icon: <Building2 className="h-[17px] w-[17px]" strokeWidth={1.75} />, requiresAnyPerm: ['PARTNER_VIEW'] },
-        { key: 'customers', labelAr: 'العملاء والفواتير', labelEn: 'Customers', icon: <Users className="h-[17px] w-[17px]" strokeWidth={1.75} /> }
+        { key: 'customers', labelAr: 'العملاء والفواتير', labelEn: 'Customers', icon: <Users className="h-[17px] w-[17px]" strokeWidth={1.75} />, requiresAnyPerm: ['CUSTOMER_VIEW', 'CUSTOMER_CREATE', 'CUSTOMER_EDIT', 'INVOICE_VIEW', 'INVOICE_MANAGE'] }
       ]
     },
     {
@@ -269,6 +273,16 @@ export function AppShell({
                   </span>
                   <span className="tm-code" style={{ color: 'var(--text-muted)' }}>{isAr ? 'العربية' : 'EN'}</span>
                 </button>
+                <div className="my-1 border-t" style={{ borderColor: 'var(--border-hairline)' }} />
+                <button
+                  type="button"
+                  onClick={() => { setPrefsOpen(false); onOpenChangePassword(); }}
+                  className="flex min-h-[34px] w-full items-center gap-2 px-2 hover:bg-[var(--bg-surface-hover)]"
+                  style={{ borderRadius: 'var(--radius-control)' }}
+                >
+                  <KeyRound className="h-3.5 w-3.5" />
+                  <span>{isAr ? 'تغيير كلمة المرور' : 'Change Password'}</span>
+                </button>
               </div>
             </div>
           )}
@@ -372,6 +386,29 @@ export function AppShell({
           </button>
 
           <div className="flex items-center gap-2">
+            <button
+              type="button"
+              onClick={() => onNavigate('system')}
+              className="tm-btn-secondary relative flex h-[36px] w-[36px] items-center justify-center px-0"
+              style={{ minHeight: '36px' }}
+              title={isAr ? 'الإشعارات' : 'Notifications'}
+              aria-label={isAr ? 'الإشعارات' : 'Notifications'}
+            >
+              <Bell className="h-4 w-4" />
+              {unreadNotificationsCount > 0 && (
+                <span
+                  className="tm-code absolute -top-1 -end-1 flex h-[17px] min-w-[17px] items-center justify-center px-1 text-[10px] font-bold leading-none"
+                  style={{
+                    borderRadius: 'var(--radius-control)',
+                    backgroundColor: 'var(--danger-fill)',
+                    color: '#FFFFFF'
+                  }}
+                >
+                  {unreadNotificationsCount > 99 ? '99+' : unreadNotificationsCount}
+                </span>
+              )}
+            </button>
+
             <button
               type="button"
               onClick={onToggleBalancesMasked}

@@ -276,8 +276,11 @@ export class BackupService {
 
       const postCheck = await this.inspectBackupFile(this.dbFilePath);
       if (!postCheck.valid) {
-        // Roll back to safety snapshot
+        // Roll back to safety snapshot and recover live DB connection
         fs.copyFileSync(safetyBackupPath, this.dbFilePath);
+        if (hooks?.reopenDb) {
+          await hooks.reopenDb(this.dbFilePath);
+        }
         throw new AppError('INTERNAL_ERROR', 'Restored database failed verification; rolled back to safety backup');
       }
 

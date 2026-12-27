@@ -17,13 +17,16 @@ export interface IpcRegistrarOptions {
    */
   isTrustedSender: (event: IpcMainInvokeEvent) => boolean;
   /**
-   * Container used by the Global IPC Auth Gate to enforce authentication,
-   * active-user status, and mandatory password change BEFORE any validation runs.
+   * Container (or getter for dynamic reload after DB restore) used by the Global IPC Auth Gate
+   * to enforce authentication, active-user status, and mandatory password change BEFORE validation runs.
    */
-  container: BackendContainer;
+  container: BackendContainer | (() => BackendContainer);
 }
 
 export function createIpcRegistrar(ipcMain: IpcMain, options: IpcRegistrarOptions) {
+  const getContainer =
+    typeof options.container === 'function' ? options.container : () => options.container as BackendContainer;
+
   return function handle<TResult>(
     channel: string,
     handler: (payload: unknown, event: IpcMainInvokeEvent) => Promise<TResult> | TResult
@@ -36,10 +39,11 @@ export function createIpcRegistrar(ipcMain: IpcMain, options: IpcRegistrarOption
 
         // Global IPC Auth Gate runs BEFORE any Zod validation or handler logic
         if (!PUBLIC_IPC_CHANNELS.has(channel)) {
-          const user = options.container.session.requireCurrentUser();
-          const fresh = await options.container.repositories.user.findRawById(user.id);
+          const container = getContainer();
+          const user = container.session.requireCurrentUser();
+          const fresh = await container.repositories.user.findRawById(user.id);
           if (!fresh || Number(fresh.is_active) !== 1) {
-            options.container.session.invalidateUser(user.id);
+            container.session.invalidateUser(user.id);
             throw new AppError('ACCOUNT_INACTIVE', 'User account is deactivated');
           }
           if (

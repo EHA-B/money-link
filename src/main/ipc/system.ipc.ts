@@ -2,6 +2,7 @@ import { z } from 'zod';
 import { AppError } from '../../shared/errors';
 import { IPC_CHANNELS } from '../../shared/ipc-channels';
 import type { BackendContainer } from '../container';
+import type { RestoreBackupHooks } from '../services/backup.service';
 import { booleanFlagSchema, positiveIntSchema } from '../validators/common.validator';
 import type { IpcRegisterFn } from './ipcHelper';
 
@@ -23,16 +24,19 @@ export interface BackupDialogProvider {
 
 export function registerSystemIpc(
   handle: IpcRegisterFn,
-  container: BackendContainer,
-  backupDialogs?: BackupDialogProvider
+  containerOrGetter: BackendContainer | (() => BackendContainer),
+  backupDialogs?: BackupDialogProvider,
+  restoreHooks?: RestoreBackupHooks
 ): void {
-  const { reconciliation, backup, systemQuery, syncEngine } = container.services;
+  const getContainer =
+    typeof containerOrGetter === 'function' ? containerOrGetter : () => containerOrGetter;
 
-  handle(IPC_CHANNELS.SYSTEM_RECONCILE, () => reconciliation.runIntegrityCheck());
-  handle(IPC_CHANNELS.REPORT_DASHBOARD_SUMMARY, () => systemQuery.getDashboardSummary());
+  handle(IPC_CHANNELS.SYSTEM_RECONCILE, () => getContainer().services.reconciliation.runIntegrityCheck());
+  handle(IPC_CHANNELS.REPORT_DASHBOARD_SUMMARY, () => getContainer().services.systemQuery.getDashboardSummary());
 
   // Always prefer main-process native save/open dialogs instead of raw renderer paths
   handle(IPC_CHANNELS.SYSTEM_BACKUP_CREATE, async (payload) => {
+    const container = getContainer();
     const user = container.session.requireCurrentUser();
     container.authz.requireAnyPermission(user, ['BACKUP_MANAGE', 'SETTINGS_MANAGE']);
 
@@ -41,12 +45,13 @@ export function registerSystemIpc(
       if (!targetPath) {
         throw new AppError('VALIDATION_ERROR', 'Backup cancelled by user');
       }
-      return backup.createBackup({ targetPath });
+      return container.services.backup.createBackup({ targetPath });
     }
-    return backup.createBackup(payload);
+    return container.services.backup.createBackup(payload);
   });
 
   handle(IPC_CHANNELS.SYSTEM_BACKUP_VERIFY, async (payload) => {
+    const container = getContainer();
     const user = container.session.requireCurrentUser();
     container.authz.requireAnyPermission(user, ['BACKUP_MANAGE', 'SETTINGS_MANAGE']);
 
@@ -55,12 +60,13 @@ export function registerSystemIpc(
       if (!backupPath) {
         throw new AppError('VALIDATION_ERROR', 'Backup verification cancelled by user');
       }
-      return backup.verifyBackup({ backupPath });
+      return container.services.backup.verifyBackup({ backupPath });
     }
-    return backup.verifyBackup(payload);
+    return container.services.backup.verifyBackup(payload);
   });
 
   handle(IPC_CHANNELS.SYSTEM_BACKUP_RESTORE, async (payload) => {
+    const container = getContainer();
     const user = container.session.requireCurrentUser();
     container.authz.requireAnyPermission(user, ['BACKUP_MANAGE', 'SETTINGS_MANAGE']);
 
@@ -69,31 +75,31 @@ export function registerSystemIpc(
       if (!backupPath) {
         throw new AppError('VALIDATION_ERROR', 'Backup restore cancelled by user');
       }
-      return backup.restoreBackup({ backupPath });
+      return container.services.backup.restoreBackup({ backupPath }, restoreHooks);
     }
-    return backup.restoreBackup(payload);
+    return container.services.backup.restoreBackup(payload, restoreHooks);
   });
 
-  handle(IPC_CHANNELS.AUDIT_LIST, (payload) => systemQuery.listAuditLogs(payload));
+  handle(IPC_CHANNELS.AUDIT_LIST, (payload) => getContainer().services.systemQuery.listAuditLogs(payload));
   handle(IPC_CHANNELS.NOTIFICATION_LIST, (payload) =>
-    systemQuery.listMyNotifications(booleanFlagSchema.parse(payload))
+    getContainer().services.systemQuery.listMyNotifications(booleanFlagSchema.parse(payload))
   );
   handle(IPC_CHANNELS.NOTIFICATION_MARK_READ, (payload) =>
-    systemQuery.markNotificationRead(positiveIntSchema.parse(payload))
+    getContainer().services.systemQuery.markNotificationRead(positiveIntSchema.parse(payload))
   );
 
-  handle(IPC_CHANNELS.SYNC_GET_STATUS, () => syncEngine.getStatus());
-  handle(IPC_CHANNELS.SYNC_SET_EDITION, (payload) => syncEngine.setEdition(payload));
+  handle(IPC_CHANNELS.SYNC_GET_STATUS, () => getContainer().services.syncEngine.getStatus());
+  handle(IPC_CHANNELS.SYNC_SET_EDITION, (payload) => getContainer().services.syncEngine.setEdition(payload));
   handle(IPC_CHANNELS.SYNC_PUSH, (payload) => {
     const parsed = syncPushPayloadSchema.parse(payload);
-    return syncEngine.pushPending(parsed?.batchSize ?? 50, parsed?.bearerToken);
+    return getContainer().services.syncEngine.pushPending(parsed?.batchSize ?? 50, parsed?.bearerToken);
   });
   handle(IPC_CHANNELS.SYNC_PULL, (payload) => {
     const parsed = syncPullPayloadSchema.parse(payload);
-    return syncEngine.pullUpdates(parsed?.bearerToken);
+    return getContainer().services.syncEngine.pullUpdates(parsed?.bearerToken);
   });
   handle(IPC_CHANNELS.SYNC_LIST_CONFLICTS, (payload) =>
-    syncEngine.listConflicts(optionalBoolDefaultTrueSchema.parse(payload))
+    getContainer().services.syncEngine.listConflicts(optionalBoolDefaultTrueSchema.parse(payload))
   );
-  handle(IPC_CHANNELS.SYNC_RESOLVE_CONFLICT, (payload) => syncEngine.resolveConflict(payload));
+  handle(IPC_CHANNELS.SYNC_RESOLVE_CONFLICT, (payload) => getContainer().services.syncEngine.resolveConflict(payload));
 }

@@ -134,6 +134,23 @@ export class UserRepository {
     return rows.map((r) => r.code);
   }
 
+  async listActiveUserIdsByPermissions(permissionCodes: string[], trx?: DbOrTrx): Promise<number[]> {
+    if (permissionCodes.length === 0) return [];
+    const conn = this.conn(trx);
+    const rows = await conn('users')
+      .join('user_roles', 'users.id', 'user_roles.user_id')
+      .join('roles', 'user_roles.role_id', 'roles.id')
+      .leftJoin('role_permissions', 'roles.id', 'role_permissions.role_id')
+      .leftJoin('permissions', 'role_permissions.permission_id', 'permissions.id')
+      .where('users.is_active', 1)
+      .andWhere((qb) => {
+        qb.where('roles.name', 'ADMIN').orWhereIn('permissions.code', permissionCodes);
+      })
+      .distinct('users.id')
+      .select<{ id: number }[]>('users.id');
+    return rows.map((r) => Number(r.id));
+  }
+
   async countActiveAdmins(trx?: DbOrTrx): Promise<number> {
     const row = await this.conn(trx)('users')
       .join('user_roles', 'users.id', 'user_roles.user_id')

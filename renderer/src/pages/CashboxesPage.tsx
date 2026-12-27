@@ -1,13 +1,19 @@
-import React, { useState } from 'react';
-import { Vault, PlusCircle, ArrowLeftRight, FileText, RotateCcw, ArrowDownLeft, ArrowUpRight, Download } from 'lucide-react';
+import React, { useMemo, useState } from 'react';
+import {
+  Vault, PlusCircle, ArrowLeftRight, FileText, RotateCcw, ArrowDownLeft, ArrowUpRight,
+  Download, Pencil, Ban, RefreshCw, ChevronLeft, ChevronRight
+} from 'lucide-react';
 import { Modal, SlideOver, StatusBadge, EmptyState } from '../components/ui';
 import { api } from '../services/api';
 import { formatApiError } from '../lib/errorMessages';
 import { CASHBOX_TX_LABELS, exportRowsToCsv, formatDateTime, formatMoney, formatSignedMoney } from '../lib/format';
-import type { AppLocale, CashboxDto, CashboxStatementDto, CurrencyDto } from '../types/api';
+import type { AppLocale, CashboxDto, CashboxStatementDto, CurrencyDto, UserDto } from '../types/api';
+
+const STMT_PAGE_SIZE = 25;
 
 export function CashboxesPage({
   locale,
+  user,
   cashboxes,
   currencies,
   balancesMasked,
@@ -15,6 +21,7 @@ export function CashboxesPage({
   onToast
 }: {
   locale: AppLocale;
+  user: UserDto;
   cashboxes: CashboxDto[];
   currencies: CurrencyDto[];
   balancesMasked: boolean;
@@ -22,12 +29,28 @@ export function CashboxesPage({
   onToast: (tone: 'success' | 'error' | 'info', msg: string) => void;
 }) {
   const isAr = locale === 'ar';
+  const perms = useMemo(() => new Set(user.permissions ?? []), [user.permissions]);
+  const isAdmin = user.roles.includes('ADMIN');
+  const canManage = isAdmin || perms.has('SETTINGS_MANAGE');
+  const canTransact = isAdmin || perms.has('CASHBOX_TRANSACTION_CREATE') || perms.has('EXPENSE_CREATE') || perms.has('REVENUE_CREATE');
+
   const currById = new Map(currencies.map((c) => [c.id, c]));
 
   const [createOpen, setCreateOpen] = useState(false);
+  const [editTarget, setEditTarget] = useState<CashboxDto | null>(null);
+  const [editName, setEditName] = useState('');
+  const [editActive, setEditActive] = useState(true);
+  const [deactivateTarget, setDeactivateTarget] = useState<CashboxDto | null>(null);
+  const [liveBalances, setLiveBalances] = useState<Record<number, CashboxDto>>({});
+
   const [movementOpen, setMovementOpen] = useState(false);
   const [transferOpen, setTransferOpen] = useState(false);
   const [statement, setStatement] = useState<CashboxStatementDto | null>(null);
+  const [stmtCashboxId, setStmtCashboxId] = useState<number | null>(null);
+  const [stmtFrom, setStmtFrom] = useState('');
+  const [stmtTo, setStmtTo] = useState('');
+  const [stmtPage, setStmtPage] = useState(1);
+
   const [reverseTxId, setReverseTxId] = useState<number | null>(null);
   const [reverseReason, setReverseReason] = useState('');
 
@@ -46,9 +69,31 @@ export function CashboxesPage({
   const [trAmount, setTrAmount] = useState('');
   const [trDesc, setTrDesc] = useState('');
 
-  async function openStatement(id: number) {
+  async function refreshSingleBalance(id: number) {
     try {
-      setStatement(await api.cashboxes.getStatement(id));
+      const fresh = await api.cashboxes.getBalance(id);
+      setLiveBalances((prev) => ({ ...prev, [id]: fresh }));
+      onToast('info', isAr ? `تم تحديث رصيد ${fresh.name}` : `Balance refreshed for ${fresh.name}`);
+    } catch (err) {
+      onToast('error', formatApiError(err, locale));
+    }
+  }
+
+  async function openStatement(id: number, page = 1, from = stmtFrom, to = stmtTo) {
+    try {
+      const [freshStmt, freshBal] = await Promise.all([
+        api.cashboxes.getStatement(id, {
+          ...(from ? { fromDate: from } : {}),
+          ...(to ? { toDate: to } : {}),
+          page,
+          pageSize: STMT_PAGE_SIZE
+        }),
+        api.cashboxes.getBalance(id).catch(() => null)
+      ]);
+      setStmtCashboxId(id);
+      setStmtPage(page);
+      setStatement(freshStmt);
+      if (freshBal) setLiveBalances((prev) => ({ ...prev, [id]: freshBal }));
     } catch (err) {
       onToast('error', formatApiError(err, locale));
     }
@@ -67,6 +112,33 @@ export function CashboxesPage({
     }
   }
 
+  async function handleUpdate(e: React.FormEvent) {
+    e.preventDefault();
+    if (!editTarget) return;
+    try {
+      const updated = await api.cashboxes.update({ id: editTarget.id, name: editName.trim(), isActive: editActive });
+      setLiveBalances((prev) => ({ ...prev, [updated.id]: updated }));
+      await onRefreshAll();
+      setEditTarget(null);
+      onToast('success', isAr ? 'تم تحديث بيانات الصندوق' : 'Cashbox updated');
+    } catch (err) {
+      onToast('error', formatApiError(err, locale));
+    }
+  }
+
+  async function handleConfirmDeactivate() {
+    if (!deactivateTarget) return;
+    try {
+      const updated = await api.cashboxes.deactivate(deactivateTarget.id);
+      setLiveBalances((prev) => ({ ...prev, [updated.id]: updated }));
+      await onRefreshAll();
+      setDeactivateTarget(null);
+      onToast('info', isAr ? 'تم إيقاف الصندوق بنجاح' : 'Cashbox deactivated');
+    } catch (err) {
+      onToast('error', formatApiError(err, locale));
+    }
+  }
+
   async function handleMovement(e: React.FormEvent) {
     e.preventDefault();
     try {
@@ -78,7 +150,9 @@ export function CashboxesPage({
         description: movDesc || undefined
       });
       await onRefreshAll();
-      if (statement && statement.cashbox.id === Number(movCashboxId)) await openStatement(statement.cashbox.id);
+      if (statement && statement.cashbox.id === Number(movCashboxId)) {
+        await openStatement(statement.cashbox.id, stmtPage);
+      }
       setMovementOpen(false);
       setMovAmount(''); setMovDesc('');
       onToast('success', isAr ? 'تم ترحيل الحركة إلى دفتر الصندوق' : 'Cashbox entry posted');
@@ -110,7 +184,7 @@ export function CashboxesPage({
     if (!reverseTxId || !statement) return;
     try {
       await api.cashboxes.reverseMovement({ transactionId: reverseTxId, reason: reverseReason });
-      await openStatement(statement.cashbox.id);
+      await openStatement(statement.cashbox.id, stmtPage);
       await onRefreshAll();
       setReverseTxId(null); setReverseReason('');
       onToast('info', isAr ? 'تم قيد حركة عكسية موثّقة وتحديث الرصيد' : 'Reversal entry posted');
@@ -119,7 +193,8 @@ export function CashboxesPage({
     }
   }
 
-  const activeCashboxes = cashboxes.filter((c) => c.isActive);
+  const displayCashboxes = cashboxes.map((cb) => liveBalances[cb.id] ?? cb);
+  const activeCashboxes = displayCashboxes.filter((c) => c.isActive);
   const selectedFromCb = activeCashboxes.find((c) => c.id === Number(fromCbId));
   const reversedIds = new Set(statement?.entries.filter((e) => e.reversedTransactionId).map((e) => e.reversedTransactionId) ?? []);
   const reverseTarget = statement?.entries.find((e) => e.id === reverseTxId) ?? null;
@@ -129,23 +204,29 @@ export function CashboxesPage({
       <div className="flex flex-wrap items-center justify-between gap-3">
         <h1 className="text-[22px] font-bold">{isAr ? 'الصناديق النقدية' : 'Cashboxes'}</h1>
         <div className="flex flex-wrap gap-2">
-          <button type="button" onClick={() => setTransferOpen(true)} className="tm-btn-secondary flex items-center gap-1.5 text-[12px]">
-            <ArrowLeftRight className="h-4 w-4" /> {isAr ? 'تحويل داخلي' : 'Transfer'}
-          </button>
-          <button type="button" onClick={() => { setMovCashboxId(String(activeCashboxes[0]?.id ?? '')); setMovementOpen(true); }} className="tm-btn-secondary flex items-center gap-1.5 text-[12px]">
-            <PlusCircle className="h-4 w-4" /> {isAr ? 'حركة مالية' : 'Move'}
-          </button>
-          <button type="button" onClick={() => { setCurrencyId(String(currencies[0]?.id ?? '')); setCreateOpen(true); }} className="tm-btn-primary flex items-center gap-1.5">
-            <Vault className="h-4 w-4" /> {isAr ? 'صندوق جديد' : 'New Cashbox'}
-          </button>
+          {canTransact && (
+            <>
+              <button type="button" onClick={() => setTransferOpen(true)} className="tm-btn-secondary flex items-center gap-1.5 text-[12px]">
+                <ArrowLeftRight className="h-4 w-4" /> {isAr ? 'تحويل داخلي' : 'Transfer'}
+              </button>
+              <button type="button" onClick={() => { setMovCashboxId(String(activeCashboxes[0]?.id ?? '')); setMovementOpen(true); }} className="tm-btn-secondary flex items-center gap-1.5 text-[12px]">
+                <PlusCircle className="h-4 w-4" /> {isAr ? 'حركة مالية' : 'Move'}
+              </button>
+            </>
+          )}
+          {canManage && (
+            <button type="button" onClick={() => { setCurrencyId(String(currencies[0]?.id ?? '')); setCreateOpen(true); }} className="tm-btn-primary flex items-center gap-1.5">
+              <Vault className="h-4 w-4" /> {isAr ? 'صندوق جديد' : 'New Cashbox'}
+            </button>
+          )}
         </div>
       </div>
 
-      {cashboxes.length === 0 ? (
+      {displayCashboxes.length === 0 ? (
         <EmptyState
           title={isAr ? 'لا توجد صناديق نقدية' : 'No cashboxes yet'}
           description={isAr ? 'ابدأ بإنشاء صناديقك النقدية حسب العملات المتداولة في المكتب.' : 'Create one cashbox per operating currency.'}
-          action={<button type="button" onClick={() => setCreateOpen(true)} className="tm-btn-primary">{isAr ? '+ إنشاء صندوق' : '+ Create Cashbox'}</button>}
+          action={canManage ? <button type="button" onClick={() => setCreateOpen(true)} className="tm-btn-primary">{isAr ? '+ إنشاء صندوق' : '+ Create Cashbox'}</button> : undefined}
         />
       ) : (
         <div className="tm-sheet overflow-hidden">
@@ -159,7 +240,7 @@ export function CashboxesPage({
               </tr>
             </thead>
             <tbody>
-              {cashboxes.map((cb) => {
+              {displayCashboxes.map((cb) => {
                 const curr = currById.get(cb.currencyId);
                 const code = cb.currencyCode ?? curr?.code ?? '';
                 return (
@@ -177,13 +258,48 @@ export function CashboxesPage({
                       </div>
                     </td>
                     <td className="whitespace-nowrap px-4 text-end">
-                      <div className="inline-flex gap-2">
-                        <button type="button" onClick={() => void openStatement(cb.id)} className="tm-btn-secondary flex items-center gap-1 px-2.5 text-[12px]" style={{ minHeight: '32px' }}>
+                      <div className="inline-flex gap-1.5">
+                        <button
+                          type="button"
+                          onClick={() => void refreshSingleBalance(cb.id)}
+                          className="tm-btn-secondary flex h-8 w-8 items-center justify-center px-0"
+                          style={{ minHeight: '32px' }}
+                          title={isAr ? 'تحديث الرصيد' : 'Refresh balance'}
+                        >
+                          <RefreshCw className="h-3.5 w-3.5" />
+                        </button>
+                        <button type="button" onClick={() => { setStmtFrom(''); setStmtTo(''); void openStatement(cb.id, 1, '', ''); }} className="tm-btn-secondary flex items-center gap-1 px-2.5 text-[12px]" style={{ minHeight: '32px' }}>
                           <FileText className="h-3.5 w-3.5" /> {isAr ? 'كشف' : 'Statement'}
                         </button>
-                        <button type="button" onClick={() => { setMovCashboxId(String(cb.id)); setMovementOpen(true); }} className="tm-btn-secondary px-2.5 text-[12px]" style={{ minHeight: '32px' }}>
-                          {isAr ? '+ حركة' : '+ Move'}
-                        </button>
+                        {canTransact && cb.isActive && (
+                          <button type="button" onClick={() => { setMovCashboxId(String(cb.id)); setMovementOpen(true); }} className="tm-btn-secondary px-2.5 text-[12px]" style={{ minHeight: '32px' }}>
+                            {isAr ? '+ حركة' : '+ Move'}
+                          </button>
+                        )}
+                        {canManage && (
+                          <>
+                            <button
+                              type="button"
+                              onClick={() => { setEditTarget(cb); setEditName(cb.name); setEditActive(cb.isActive); }}
+                              className="tm-btn-secondary flex h-8 w-8 items-center justify-center px-0"
+                              style={{ minHeight: '32px' }}
+                              title={isAr ? 'تعديل الصندوق' : 'Edit cashbox'}
+                            >
+                              <Pencil className="h-3.5 w-3.5" />
+                            </button>
+                            {cb.isActive && (
+                              <button
+                                type="button"
+                                onClick={() => setDeactivateTarget(cb)}
+                                className="tm-btn-secondary flex h-8 w-8 items-center justify-center px-0"
+                                style={{ minHeight: '32px', color: 'var(--state-danger)' }}
+                                title={isAr ? 'إيقاف الصندوق' : 'Deactivate cashbox'}
+                              >
+                                <Ban className="h-3.5 w-3.5" />
+                              </button>
+                            )}
+                          </>
+                        )}
                       </div>
                     </td>
                   </tr>
@@ -204,7 +320,20 @@ export function CashboxesPage({
       >
         {statement && (
           <div className="space-y-4">
-            <div className="flex justify-end">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex flex-wrap items-center gap-2 text-[12px]">
+                <input type="date" className="tm-input tm-code text-[12px]" style={{ minHeight: '32px' }} value={stmtFrom} onChange={(e) => setStmtFrom(e.target.value)} />
+                <span>→</span>
+                <input type="date" className="tm-input tm-code text-[12px]" style={{ minHeight: '32px' }} value={stmtTo} onChange={(e) => setStmtTo(e.target.value)} />
+                <button
+                  type="button"
+                  onClick={() => stmtCashboxId && void openStatement(stmtCashboxId, 1, stmtFrom, stmtTo)}
+                  className="tm-btn-secondary px-2.5 text-[12px]"
+                  style={{ minHeight: '32px' }}
+                >
+                  {isAr ? 'تصفية' : 'Filter'}
+                </button>
+              </div>
               <button
                 type="button"
                 onClick={() => exportRowsToCsv(
@@ -213,11 +342,19 @@ export function CashboxesPage({
                   statement.entries.map((t) => [t.id, t.transactionType, t.direction, t.amount, t.runningBalance, t.description, t.createdAt])
                 )}
                 className="tm-btn-secondary flex items-center gap-1.5 text-[12px]"
-                style={{ minHeight: '34px' }}
+                style={{ minHeight: '32px' }}
               >
                 <Download className="h-3.5 w-3.5" /> {isAr ? 'تصدير CSV' : 'Export CSV'}
               </button>
             </div>
+
+            {statement.openingBalanceBeforeFromDate !== undefined && (
+              <div className="border px-3 py-2 text-[12px]" style={{ backgroundColor: 'var(--bg-surface-subtle)', borderColor: 'var(--border-hairline)', borderRadius: 'var(--radius-control)' }}>
+                {isAr ? 'الرصيد الافتتاحي قبل الفترة:' : 'Opening balance before range:'}{' '}
+                <strong className="tm-amount">{formatMoney(statement.openingBalanceBeforeFromDate, statement.cashbox.currencyCode, 2, balancesMasked)}</strong>
+              </div>
+            )}
+
             <div className="overflow-x-auto border" style={{ borderColor: 'var(--border-hairline)', borderRadius: 'var(--radius-control)' }}>
               <table className="w-full text-start text-[12px]">
                 <thead>
@@ -233,12 +370,25 @@ export function CashboxesPage({
                 <tbody>
                   {statement.entries.map((tx) => {
                     const label = CASHBOX_TX_LABELS[tx.transactionType];
-                    const canReverse = tx.transactionType !== 'OPENING_BALANCE' && tx.transactionType !== 'REVERSAL' && !reversedIds.has(tx.id);
+                    const isLinked = tx.transferId != null || tx.chargeId != null || tx.partnerId != null;
+                    const canReverse =
+                      canTransact &&
+                      tx.transactionType !== 'OPENING_BALANCE' &&
+                      tx.transactionType !== 'REVERSAL' &&
+                      !isLinked &&
+                      !reversedIds.has(tx.id);
                     return (
                       <tr key={tx.id} className="tm-table-row">
                         <td className="tm-code px-3">#{tx.id}</td>
                         <td className="px-3">
-                          <div className="font-semibold">{isAr ? label.ar : label.en}</div>
+                          <div className="font-semibold">
+                            {isAr ? label.ar : label.en}
+                            {tx.transferGroupId && (
+                              <span className="ms-1.5 text-[11px] font-normal" style={{ color: 'var(--text-muted)' }}>
+                                ({isAr ? 'تحويل داخلي' : 'Internal'})
+                              </span>
+                            )}
+                          </div>
                           <div style={{ color: 'var(--text-muted)' }}>{tx.description ?? '—'}</div>
                         </td>
                         <td className="whitespace-nowrap px-3 text-end">
@@ -258,6 +408,8 @@ export function CashboxesPage({
                             </button>
                           ) : reversedIds.has(tx.id) ? (
                             <StatusBadge label={isAr ? 'معكوس' : 'Reversed'} tone="neutral" />
+                          ) : isLinked ? (
+                            <span className="text-[11px]" style={{ color: 'var(--text-muted)' }}>{isAr ? 'مرتبط بمستند' : 'Linked'}</span>
                           ) : null}
                         </td>
                       </tr>
@@ -266,6 +418,20 @@ export function CashboxesPage({
                 </tbody>
               </table>
             </div>
+
+            {(statement.totalPages ?? 1) > 1 && (
+              <div className="flex items-center justify-between text-[12px]" style={{ color: 'var(--text-muted)' }}>
+                <span>{isAr ? `صفحة ${statement.page ?? 1} من ${statement.totalPages} (${statement.total ?? 0} قيد)` : `Page ${statement.page ?? 1} of ${statement.totalPages}`}</span>
+                <div className="flex gap-1.5">
+                  <button type="button" disabled={(statement.page ?? 1) <= 1} onClick={() => stmtCashboxId && void openStatement(stmtCashboxId, (statement.page ?? 1) - 1)} className="tm-btn-secondary flex h-8 w-8 items-center justify-center px-0 disabled:opacity-40" style={{ minHeight: '32px' }}>
+                    <ChevronRight className="h-4 w-4" />
+                  </button>
+                  <button type="button" disabled={(statement.page ?? 1) >= (statement.totalPages ?? 1)} onClick={() => stmtCashboxId && void openStatement(stmtCashboxId, (statement.page ?? 1) + 1)} className="tm-btn-secondary flex h-8 w-8 items-center justify-center px-0 disabled:opacity-40" style={{ minHeight: '32px' }}>
+                    <ChevronLeft className="h-4 w-4" />
+                  </button>
+                </div>
+              </div>
+            )}
           </div>
         )}
       </SlideOver>
@@ -282,6 +448,34 @@ export function CashboxesPage({
             <button type="submit" className="tm-btn-primary">{isAr ? 'إنشاء الصندوق' : 'Create'}</button>
           </div>
         </form>
+      </Modal>
+
+      <Modal open={Boolean(editTarget)} onClose={() => setEditTarget(null)} title={isAr ? 'تعديل الصندوق' : 'Edit Cashbox'} maxWidth="max-w-md">
+        <form onSubmit={handleUpdate} className="space-y-3">
+          <input className="tm-input w-full" value={editName} onChange={(e) => setEditName(e.target.value)} placeholder={isAr ? 'اسم الصندوق *' : 'Cashbox name *'} required />
+          <label className="flex items-center gap-2 text-[13px]">
+            <input type="checkbox" checked={editActive} onChange={(e) => setEditActive(e.target.checked)} />
+            <span>{isAr ? 'صندوق نشط' : 'Active'}</span>
+          </label>
+          <div className="flex justify-end gap-2 pt-2">
+            <button type="button" onClick={() => setEditTarget(null)} className="tm-btn-secondary">{isAr ? 'إلغاء' : 'Cancel'}</button>
+            <button type="submit" className="tm-btn-primary">{isAr ? 'حفظ' : 'Save'}</button>
+          </div>
+        </form>
+      </Modal>
+
+      <Modal open={Boolean(deactivateTarget)} onClose={() => setDeactivateTarget(null)} title={isAr ? `إيقاف الصندوق: ${deactivateTarget?.name ?? ''}` : 'Deactivate Cashbox'} tone="danger" maxWidth="max-w-md">
+        <div className="space-y-4">
+          <p className="text-[13px]" style={{ color: 'var(--text-secondary)' }}>
+            {isAr
+              ? 'لن يسمح النظام بتسجيل حركات جديدة على الصندوق الموقوف، مع الاحتفاظ بكامل سجل قيوده.'
+              : 'New movements will be blocked on this cashbox while preserving its full ledger history.'}
+          </p>
+          <div className="flex justify-end gap-2">
+            <button type="button" autoFocus onClick={() => setDeactivateTarget(null)} className="tm-btn-secondary">{isAr ? 'تراجع' : 'Keep Active'}</button>
+            <button type="button" onClick={() => void handleConfirmDeactivate()} className="tm-btn-danger">{isAr ? 'تأكيد الإيقاف' : 'Deactivate'}</button>
+          </div>
+        </div>
       </Modal>
 
       <Modal open={movementOpen} onClose={() => setMovementOpen(false)} title={isAr ? 'تسجيل حركة صندوق' : 'Record Cashbox Movement'} maxWidth="max-w-md">
@@ -340,10 +534,10 @@ export function CashboxesPage({
               <div>{isAr ? 'الرصيد المتوقع بعد العكس:' : 'Projected Balance:'} <strong className="tm-amount">{formatMoney(Number(statement.cashbox.currentBalance) + (reverseTarget.direction === 'IN' ? -Number(reverseTarget.amount) : Number(reverseTarget.amount)), statement.cashbox.currencyCode)}</strong></div>
             </div>
           )}
-          <div className="border p-3 text-[12px]" style={{ backgroundColor: 'var(--state-warning-bg)', borderColor: 'var(--state-warning-border)', color: 'var(--state-warning)', borderRadius: 'var(--radius-control)' }}>
+          <div className="border p-3 text-[12px]" style={{ backgroundColor: 'var(--state-info-bg)', borderColor: 'var(--state-info-border)', color: 'var(--state-info)', borderRadius: 'var(--radius-control)' }}>
             {isAr
-              ? 'تنبيه مهم: في الباك إند الحالي، عكس طرف واحد من تحويل داخلي بين صندوقين لا يعكس الطرف المقابل تلقائياً.'
-              : 'Warning: Reversing one leg of an internal cashbox transfer does not auto-reverse its paired leg in current backend.'}
+              ? 'ملاحظة: إذا كانت الحركة جزءاً من تحويل داخلي بين صندوقين، فسيعكس النظام الطرفين تلقائياً وبشكل ذرّي.'
+              : 'Note: If this entry is part of an internal cashbox transfer, both legs are reversed atomically.'}
           </div>
           <input className="tm-input w-full" minLength={3} placeholder={isAr ? 'سبب العكس الإلزامي (3 أحرف+) *' : 'Mandatory reason *'} value={reverseReason} onChange={(e) => setReverseReason(e.target.value)} required />
           <div className="flex justify-end gap-2 pt-2">

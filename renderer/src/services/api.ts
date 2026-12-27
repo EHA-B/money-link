@@ -3,11 +3,13 @@ import { makeIdempotencyKey } from '../lib/format';
 import type {
   AuditLogDto,
   BackupResultDto,
+  BackupVerificationResultDto,
   CashboxDto,
   CashboxStatementDto,
   CashboxTransactionDto,
   CurrencyDto,
   CustomerDto,
+  DashboardSummaryDto,
   ExchangeRateDto,
   ExternalPartnerDto,
   FinancialCategoryDto,
@@ -20,12 +22,15 @@ import type {
   PartnerFeeRuleDto,
   PartnerStatementDto,
   ReconciliationReportDto,
+  RestoreBackupResultDto,
   RoleDto,
   SessionDto,
   ShipmentDetailDto,
   ShipmentDto,
   StatusDto,
   SyncConflictDto,
+  SyncPullResultDto,
+  SyncPushResultDto,
   SyncStatusDto,
   TransferChargeDto,
   TransferDetailDto,
@@ -399,11 +404,12 @@ function createBrowserPreviewMock() {
         currencies.push(c);
         return c;
       },
-      async updateCurrency(input: { id: number; name?: string; symbol?: string; isActive?: boolean }) {
+      async updateCurrency(input: { id: number; name?: string; symbol?: string; decimalPlaces?: number; isActive?: boolean }) {
         const c = currencies.find((x) => x.id === input.id);
         if (!c) throw new UiApiError('CURRENCY_NOT_FOUND', 'Currency not found');
         if (input.name !== undefined) c.name = input.name;
         if (input.symbol !== undefined) c.symbol = input.symbol;
+        if (input.decimalPlaces !== undefined) c.decimalPlaces = input.decimalPlaces;
         if (input.isActive !== undefined) c.isActive = input.isActive;
         return { ...c };
       },
@@ -413,25 +419,41 @@ function createBrowserPreviewMock() {
         c.isActive = false;
         return { ...c };
       },
-      async recordExchangeRate(input: { fromCurrencyId: number; toCurrencyId: number; rate: string; rateType?: string }) {
+      async recordExchangeRate(input: { fromCurrencyId: number; toCurrencyId: number; rate: string; rateType?: string; effectiveAt?: string }) {
         const r: ExchangeRateDto = {
           id: rates.length + 1, uuid: `r-${Date.now()}`, fromCurrencyId: input.fromCurrencyId,
           toCurrencyId: input.toCurrencyId, rate: Number(input.rate).toFixed(8),
-          rateType: input.rateType ?? 'STANDARD', effectiveAt: new Date().toISOString(),
+          rateType: input.rateType ?? 'STANDARD', effectiveAt: input.effectiveAt ?? new Date().toISOString(),
           createdBy: 1, createdAt: new Date().toISOString()
         };
         rates.unshift(r);
         return r;
       },
-      async getLatestExchangeRate(input: { fromCurrencyId: number; toCurrencyId: number }) {
-        const r = rates.find((x) => x.fromCurrencyId === input.fromCurrencyId && x.toCurrencyId === input.toCurrencyId);
+      async getLatestExchangeRate(input: { fromCurrencyId: number; toCurrencyId: number; rateType?: string }) {
+        const r = rates.find(
+          (x) =>
+            x.fromCurrencyId === input.fromCurrencyId &&
+            x.toCurrencyId === input.toCurrencyId &&
+            (!input.rateType || x.rateType === input.rateType)
+        );
         if (!r) throw new UiApiError('EXCHANGE_RATE_NOT_FOUND', 'No exchange rate found');
         return r;
       },
-      async listExchangeRates(filters?: { page?: number; pageSize?: number }) {
-        return paginate(rates, filters?.page ?? 1, filters?.pageSize ?? 25);
+      async listExchangeRates(filters?: { fromCurrencyId?: number; toCurrencyId?: number; page?: number; pageSize?: number }) {
+        const filtered = rates.filter((r) => {
+          if (filters?.fromCurrencyId && r.fromCurrencyId !== filters.fromCurrencyId) return false;
+          if (filters?.toCurrencyId && r.toCurrencyId !== filters.toCurrencyId) return false;
+          return true;
+        });
+        return paginate(filtered, filters?.page ?? 1, filters?.pageSize ?? 25);
       },
-      async listCategories() { return [...categories]; },
+      async listCategories(filters?: { categoryType?: 'EXPENSE' | 'REVENUE'; includeInactive?: boolean }) {
+        return categories.filter((c) => {
+          if (!filters?.includeInactive && !c.isActive) return false;
+          if (filters?.categoryType && c.categoryType !== filters.categoryType) return false;
+          return true;
+        });
+      },
       async createCategory(input: { name: string; categoryType: 'EXPENSE' | 'REVENUE'; description?: string }) {
         const c: FinancialCategoryDto = {
           id: categories.length + 1, uuid: `cat-${Date.now()}`, name: input.name,
@@ -439,6 +461,14 @@ function createBrowserPreviewMock() {
         };
         categories.push(c);
         return c;
+      },
+      async updateCategory(input: { id: number; name?: string; description?: string | null; isActive?: boolean }) {
+        const c = categories.find((x) => x.id === input.id);
+        if (!c) throw new UiApiError('NOT_FOUND', 'Category not found');
+        if (input.name !== undefined) c.name = input.name;
+        if (input.description !== undefined) c.description = input.description;
+        if (input.isActive !== undefined) c.isActive = input.isActive;
+        return { ...c };
       },
       async deactivateCategory(id: number) {
         const c = categories.find((x) => x.id === id);
@@ -503,6 +533,19 @@ function createBrowserPreviewMock() {
         cashboxes.push(cb);
         return cb;
       },
+      async update(input: { id: number; name?: string; isActive?: boolean }) {
+        const cb = cashboxes.find((x) => x.id === input.id);
+        if (!cb) throw new UiApiError('CASHBOX_NOT_FOUND', 'Cashbox not found');
+        if (input.name !== undefined) cb.name = input.name;
+        if (input.isActive !== undefined) cb.isActive = input.isActive;
+        return { ...cb };
+      },
+      async deactivate(id: number) {
+        const cb = cashboxes.find((x) => x.id === id);
+        if (!cb) throw new UiApiError('CASHBOX_NOT_FOUND', 'Cashbox not found');
+        cb.isActive = false;
+        return { ...cb };
+      },
       async recordMovement(input: { cashboxId: number; transactionType: 'EXPENSE' | 'REVENUE' | 'ADJUSTMENT'; direction?: 'IN' | 'OUT'; amount: string; description?: string }) {
         const cb = cashboxes.find((x) => x.id === input.cashboxId);
         if (!cb) throw new UiApiError('CASHBOX_NOT_FOUND', 'Cashbox not found');
@@ -556,14 +599,29 @@ function createBrowserPreviewMock() {
         cashboxTxs.push(rev);
         return { reversal: rev, cashbox: { ...cb } };
       },
-      async getStatement(cashboxId: number): Promise<CashboxStatementDto> {
+      async getStatement(cashboxId: number, filters?: { fromDate?: string; toDate?: string; page?: number; pageSize?: number }): Promise<CashboxStatementDto> {
         const cb = cashboxes.find((x) => x.id === cashboxId);
         if (!cb) throw new UiApiError('CASHBOX_NOT_FOUND', 'Cashbox not found');
-        return { cashbox: { ...cb }, entries: cashboxTxs.filter((x) => x.cashboxId === cashboxId) };
+        const all = cashboxTxs.filter((x) => x.cashboxId === cashboxId);
+        const filtered = all.filter((x) => {
+          if (filters?.fromDate && x.createdAt < filters.fromDate) return false;
+          if (filters?.toDate && x.createdAt > `${filters.toDate}T23:59:59.999Z`) return false;
+          return true;
+        });
+        const pageData = paginate(filtered, filters?.page ?? 1, filters?.pageSize ?? 25);
+        return {
+          cashbox: { ...cb },
+          openingBalanceBeforeFromDate: cb.openingBalance,
+          entries: pageData.rows,
+          total: pageData.total,
+          page: pageData.page,
+          pageSize: pageData.pageSize,
+          totalPages: pageData.totalPages
+        };
       }
     },
     partners: {
-      async list(filters?: { query?: string; partnerType?: 'AGENT' | 'OFFICE'; includeInactive?: boolean }) {
+      async list(filters?: { query?: string; partnerType?: 'AGENT' | 'OFFICE'; includeInactive?: boolean; page?: number; pageSize?: number }) {
         const q = (filters?.query ?? '').toLowerCase();
         const list = partners.filter((p) => {
           if (!filters?.includeInactive && !p.isActive) return false;
@@ -571,16 +629,33 @@ function createBrowserPreviewMock() {
           if (q && !p.name.toLowerCase().includes(q) && !(p.city ?? '').toLowerCase().includes(q)) return false;
           return true;
         });
-        return paginate(list, 1, 50);
+        return paginate(list, filters?.page ?? 1, filters?.pageSize ?? 50);
       },
-      async create(input: { name: string; partnerType: 'AGENT' | 'OFFICE'; phone?: string; country?: string; city?: string }) {
+      async getById(id: number) {
+        const p = partners.find((x) => x.id === id);
+        if (!p) throw new UiApiError('PARTNER_NOT_FOUND', 'Partner not found');
+        return { ...p };
+      },
+      async create(input: { name: string; partnerType: 'AGENT' | 'OFFICE'; phone?: string; country?: string; city?: string; address?: string; notes?: string }) {
         const p: ExternalPartnerDto = {
           id: partners.length + 1, uuid: `p-${Date.now()}`, name: input.name, partnerType: input.partnerType,
           phone: input.phone ?? null, country: input.country ?? null, city: input.city ?? null,
-          address: null, notes: null, isActive: true, createdAt: new Date().toISOString(), updatedAt: new Date().toISOString()
+          address: input.address ?? null, notes: input.notes ?? null, isActive: true, createdAt: new Date().toISOString(), updatedAt: new Date().toISOString()
         };
         partners.push(p);
         return p;
+      },
+      async update(input: { id: number; name?: string; partnerType?: 'AGENT' | 'OFFICE'; phone?: string | null; country?: string | null; city?: string | null; address?: string | null; notes?: string | null; isActive?: boolean }) {
+        const p = partners.find((x) => x.id === input.id);
+        if (!p) throw new UiApiError('PARTNER_NOT_FOUND', 'Partner not found');
+        Object.assign(p, input, { updatedAt: new Date().toISOString() });
+        return { ...p };
+      },
+      async deactivate(id: number) {
+        const p = partners.find((x) => x.id === id);
+        if (!p) throw new UiApiError('PARTNER_NOT_FOUND', 'Partner not found');
+        p.isActive = false;
+        return { ...p };
       },
       async getBalances(partnerId: number) { return partnerAccounts.filter((a) => a.partnerId === partnerId); },
       async openAccount(input: { partnerId: number; currencyId: number; openingBalance: string }) {
@@ -623,18 +698,35 @@ function createBrowserPreviewMock() {
         partnerTxs.push(rev);
         return { reversal: rev, account: { ...acc } };
       },
-      async getStatement(partnerAccountId: number): Promise<PartnerStatementDto> {
+      async getStatement(partnerAccountId: number, filters?: { fromDate?: string; toDate?: string; page?: number; pageSize?: number }): Promise<PartnerStatementDto> {
         const acc = partnerAccounts.find((a) => a.id === partnerAccountId);
         if (!acc) throw new UiApiError('PARTNER_ACCOUNT_NOT_FOUND', 'Account not found');
-        return { account: { ...acc }, entries: partnerTxs.filter((x) => x.partnerAccountId === partnerAccountId) };
+        const all = partnerTxs.filter((x) => x.partnerAccountId === partnerAccountId);
+        const filtered = all.filter((x) => {
+          if (filters?.fromDate && x.createdAt < filters.fromDate) return false;
+          if (filters?.toDate && x.createdAt > `${filters.toDate}T23:59:59.999Z`) return false;
+          return true;
+        });
+        const pageData = paginate(filtered, filters?.page ?? 1, filters?.pageSize ?? 25);
+        return {
+          account: { ...acc },
+          openingBalanceBeforeFromDate: acc.openingBalance,
+          entries: pageData.rows,
+          total: pageData.total,
+          page: pageData.page,
+          pageSize: pageData.pageSize,
+          totalPages: pageData.totalPages
+        };
       },
-      async listFeeRules(partnerId: number) { return feeRules.filter((f) => f.partnerId === partnerId && f.isActive); },
-      async createFeeRule(input: { partnerId: number; feeType: 'DELIVERY_COMMISSION' | 'OTHER'; calculationType: 'FIXED' | 'PERCENTAGE'; fixedAmount?: string; percentage?: string; currencyId?: number }) {
+      async listFeeRules(partnerId: number, includeInactive = false) {
+        return feeRules.filter((f) => f.partnerId === partnerId && (includeInactive || f.isActive));
+      },
+      async createFeeRule(input: { partnerId: number; feeType: 'DELIVERY_COMMISSION' | 'OTHER'; calculationType: 'FIXED' | 'PERCENTAGE'; fixedAmount?: string; percentage?: string; currencyId?: number; minAmount?: string; maxAmount?: string }) {
         const fr: PartnerFeeRuleDto = {
           id: feeRules.length + 1, uuid: `fr-${Date.now()}`, partnerId: input.partnerId,
           feeType: input.feeType, calculationType: input.calculationType,
           percentage: input.percentage ?? null, fixedAmount: input.fixedAmount ?? null,
-          currencyId: input.currencyId ?? null, minAmount: null, maxAmount: null,
+          currencyId: input.currencyId ?? null, minAmount: input.minAmount ?? null, maxAmount: input.maxAmount ?? null,
           isActive: true, createdAt: new Date().toISOString()
         };
         feeRules.push(fr);
@@ -648,12 +740,16 @@ function createBrowserPreviewMock() {
       }
     },
     transfers: {
-      async search(filters?: { transferNumber?: string; statusCode?: string; page?: number; pageSize?: number }) {
+      async search(filters?: { query?: string; transferNumber?: string; statusCode?: string; transferType?: 'LOCAL' | 'EXTERNAL'; fromDate?: string; toDate?: string; page?: number; pageSize?: number }) {
+        const q = (filters?.query ?? filters?.transferNumber ?? '').trim().toLowerCase();
         const list = transfers
           .map((d) => d.transfer)
           .filter((t) => {
             if (filters?.statusCode && t.statusCode !== filters.statusCode) return false;
-            if (filters?.transferNumber && !t.transferNumber.toLowerCase().includes(filters.transferNumber.toLowerCase())) return false;
+            if (filters?.transferType && t.transferType !== filters.transferType) return false;
+            if (filters?.fromDate && t.createdAt < filters.fromDate) return false;
+            if (filters?.toDate && t.createdAt > `${filters.toDate}T23:59:59.999Z`) return false;
+            if (q && !t.transferNumber.toLowerCase().includes(q)) return false;
             return true;
           });
         return paginate(list, filters?.page ?? 1, filters?.pageSize ?? 25);
@@ -706,13 +802,21 @@ function createBrowserPreviewMock() {
         transfers.unshift(detail);
         return structuredClone(detail);
       },
-      async transitionStatus(input: { transferId: number; targetStatusCode: 'PROCESSING' | 'READY'; notes?: string }) {
+      async transitionStatus(input: { transferId: number; targetStatusCode: 'PROCESSING' | 'READY' | 'RETURNED'; reason?: string; notes?: string }) {
         const d = transfers.find((x) => x.transfer.id === input.transferId);
         if (!d) throw new UiApiError('TRANSFER_NOT_FOUND', 'Transfer not found');
         d.transfer.statusCode = input.targetStatusCode;
-        d.transfer.statusId = input.targetStatusCode === 'PROCESSING' ? 2 : 3;
+        d.transfer.statusId = input.targetStatusCode === 'PROCESSING' ? 2 : input.targetStatusCode === 'READY' ? 3 : 6;
         d.transfer.updatedAt = new Date().toISOString();
-        d.statusHistory.push({ id: Date.now(), transferId: d.transfer.id, statusId: d.transfer.statusId, statusCode: input.targetStatusCode, notes: input.notes ?? 'تحديث الحالة', createdBy: 1, createdAt: new Date().toISOString() });
+        d.statusHistory.push({
+          id: Date.now(),
+          transferId: d.transfer.id,
+          statusId: d.transfer.statusId,
+          statusCode: input.targetStatusCode,
+          notes: input.notes ?? (input.reason ? `مرتجعة: ${input.reason}` : 'تحديث الحالة'),
+          createdBy: 1,
+          createdAt: new Date().toISOString()
+        });
         return structuredClone(d);
       },
       async deliver(input: { transferId: number; receiverCustomerId: number; deliveryPartnerId?: number; deliveryFee?: string; deliveryFeeCurrencyId?: number; feePaidBy?: 'PARTNER' | 'RECEIVER' | 'SENDER' | 'CENTER'; amountDelivered?: string; verifiedName?: string; verifiedPhone?: string; verifiedNationalId?: string; notes?: string }) {
@@ -756,13 +860,14 @@ function createBrowserPreviewMock() {
       }
     },
     shipments: {
-      async search(filters?: { trackingNumber?: string; statusCode?: string }) {
+      async search(filters?: { query?: string; trackingNumber?: string; statusCode?: string; page?: number; pageSize?: number }) {
+        const q = (filters?.query ?? filters?.trackingNumber ?? '').trim().toLowerCase();
         const list = shipments.map((s) => s.shipment).filter((s) => {
           if (filters?.statusCode && s.statusCode !== filters.statusCode) return false;
-          if (filters?.trackingNumber && !s.trackingNumber.toLowerCase().includes(filters.trackingNumber.toLowerCase())) return false;
+          if (q && !s.trackingNumber.toLowerCase().includes(q) && !(s.destination ?? '').toLowerCase().includes(q) && !(s.origin ?? '').toLowerCase().includes(q)) return false;
           return true;
         });
-        return paginate(list, 1, 25);
+        return paginate(list, filters?.page ?? 1, filters?.pageSize ?? 25);
       },
       async getById(id: number) {
         const s = shipments.find((x) => x.shipment.id === id);
@@ -796,7 +901,16 @@ function createBrowserPreviewMock() {
       }
     },
     invoices: {
-      async search() { return paginate(invoices, 1, 25); },
+      async search(filters?: { query?: string; invoiceNumber?: string; status?: string; customerId?: number; page?: number; pageSize?: number }) {
+        const q = (filters?.query ?? filters?.invoiceNumber ?? '').trim().toLowerCase();
+        const list = invoices.filter((inv) => {
+          if (filters?.status && inv.status !== filters.status) return false;
+          if (filters?.customerId && inv.customerId !== filters.customerId) return false;
+          if (q && !inv.invoiceNumber.toLowerCase().includes(q)) return false;
+          return true;
+        });
+        return paginate(list, filters?.page ?? 1, filters?.pageSize ?? 25);
+      },
       async getById(id: number) {
         const inv = invoices.find((x) => x.id === id);
         if (!inv) throw new UiApiError('INVOICE_NOT_FOUND', 'Invoice not found');
@@ -832,16 +946,56 @@ function createBrowserPreviewMock() {
           cashboxes: cashboxes.map((c) => ({ cashboxId: c.id, name: c.name, currencyId: c.currencyId, openingBalance: c.openingBalance, totalIn: '11000.00', totalOut: '1150.00', calculatedBalance: c.currentBalance, issues: [] })),
           partners: partnerAccounts.map((a) => ({ partnerAccountId: a.id, partnerId: a.partnerId, currencyId: a.currencyId, openingBalance: a.openingBalance, totalIn: '8400.00', totalOut: '0.00', calculatedBalance: a.currentBalance, issues: [] })),
           transferIssues: [],
+          systemIssues: [],
           healthy: true
         };
       },
-      async createBackup(targetPath: string): Promise<BackupResultDto> {
-        return { backupPath: targetPath, sizeBytes: 428032, createdAt: new Date().toISOString(), integrityCheck: 'ok' };
+      async getDashboardSummary(): Promise<DashboardSummaryDto> {
+        const partnerTotals = new Map<number, { currencyCode?: string; sum: number }>();
+        for (const acc of partnerAccounts) {
+          const prev = partnerTotals.get(acc.currencyId) ?? { currencyCode: acc.currencyCode, sum: 0 };
+          prev.sum += Number(acc.currentBalance || 0);
+          partnerTotals.set(acc.currencyId, prev);
+        }
+        return {
+          generatedAt: new Date().toISOString(),
+          counts: {
+            customers: customers.filter((c) => c.isActive).length,
+            partners: partners.filter((p) => p.isActive).length,
+            transfersTotal: transfers.length,
+            transfersPending: transfers.filter((t) => t.transfer.statusCode === 'PENDING').length,
+            transfersReady: transfers.filter((t) => t.transfer.statusCode === 'READY').length,
+            transfersDelivered: transfers.filter((t) => t.transfer.statusCode === 'DELIVERED').length,
+            shipmentsActive: shipments.filter((s) => !['DELIVERED', 'CANCELLED', 'RETURNED'].includes(s.shipment.statusCode ?? '')).length,
+            invoicesIssued: invoices.filter((i) => i.status === 'ISSUED').length
+          },
+          cashboxes: cashboxes.filter((c) => c.isActive).map((c) => ({
+            cashboxId: c.id, name: c.name, currencyId: c.currencyId, currencyCode: c.currencyCode, currentBalance: c.currentBalance
+          })),
+          partnerBalancesByCurrency: [...partnerTotals.entries()].map(([currencyId, v]) => ({
+            currencyId, currencyCode: v.currencyCode, totalBalance: v.sum.toFixed(2)
+          }))
+        };
       },
-      async verifyBackup() {
-        return { valid: true, integrityCheck: 'ok', foreignKeyViolations: 0, missingTables: [] };
+      async createBackup(targetPath?: string): Promise<BackupResultDto> {
+        return { backupPath: targetPath ?? 'preview-backup.db', sizeBytes: 428032, createdAt: new Date().toISOString(), integrityCheck: 'ok', sha256: 'preview-sha256-0000' };
       },
-      async listAuditLogs() { return paginate(auditLogs, 1, 25); },
+      async verifyBackup(): Promise<BackupVerificationResultDto> {
+        return { valid: true, integrityCheck: 'ok', foreignKeyViolations: 0, missingTables: [], sha256: 'preview-sha256-0000' };
+      },
+      async restoreBackup(backupPath?: string): Promise<RestoreBackupResultDto> {
+        return { restoredFrom: backupPath ?? 'preview-backup.db', safetyBackupPath: 'pre-restore-preview.db', sha256: 'preview-sha256-0000', restoredAt: new Date().toISOString() };
+      },
+      async listAuditLogs(filters?: { tableName?: string; recordId?: number; userId?: number; action?: string; page?: number; pageSize?: number }) {
+        const list = auditLogs.filter((l) => {
+          if (filters?.tableName && l.tableName !== filters.tableName) return false;
+          if (filters?.action && l.action !== filters.action) return false;
+          if (filters?.recordId && l.recordId !== filters.recordId) return false;
+          if (filters?.userId && l.userId !== filters.userId) return false;
+          return true;
+        });
+        return paginate(list, filters?.page ?? 1, filters?.pageSize ?? 25);
+      },
       async listNotifications(unreadOnly = false) { return notifications.filter((n) => !unreadOnly || !n.isRead); },
       async markNotificationRead(id: number) {
         const n = notifications.find((x) => x.id === id);
@@ -871,7 +1025,9 @@ function createBrowserPreviewMock() {
         syncStatus.lastPulledAt = new Date().toISOString();
         return { records: [], nextCursor: '0', hasMore: false };
       },
-      async listConflicts() { return [...conflicts]; },
+      async listConflicts(onlyOpen = true) {
+        return conflicts.filter((c) => !onlyOpen || c.resolutionStatus === 'OPEN');
+      },
       async resolveConflict(input: { conflictId: number; resolution: SyncConflictDto['resolutionStatus'] }) {
         const c = conflicts.find((x) => x.id === input.conflictId);
         if (!c) throw new UiApiError('NOT_FOUND', 'Conflict not found');
@@ -910,20 +1066,22 @@ export const api = {
       window.api ? unwrap(window.api.reference.listCurrencies(includeInactive)) : mock.reference.listCurrencies(includeInactive),
     createCurrency: (input: { code: string; name: string; symbol?: string; decimalPlaces: number }) =>
       window.api ? unwrap(window.api.reference.createCurrency(input)) : mock.reference.createCurrency(input),
-    updateCurrency: (input: { id: number; name?: string; symbol?: string; isActive?: boolean }) =>
-      window.api ? unwrap(window.api.reference.updateCurrency(input)) : mock.reference.updateCurrency(input),
+    updateCurrency: (input: { id: number; name?: string; symbol?: string | null; decimalPlaces?: number; isActive?: boolean }) =>
+      window.api ? unwrap(window.api.reference.updateCurrency(input)) : mock.reference.updateCurrency({ ...input, symbol: input.symbol ?? undefined }),
     deactivateCurrency: (id: number) =>
       window.api ? unwrap(window.api.reference.deactivateCurrency(id)) : mock.reference.deactivateCurrency(id),
-    recordExchangeRate: (input: { fromCurrencyId: number; toCurrencyId: number; rate: string; rateType?: string }) =>
+    recordExchangeRate: (input: { fromCurrencyId: number; toCurrencyId: number; rate: string; rateType?: string; effectiveAt?: string }) =>
       window.api ? unwrap(window.api.reference.recordExchangeRate(input)) : mock.reference.recordExchangeRate(input),
     getLatestExchangeRate: (input: { fromCurrencyId: number; toCurrencyId: number; rateType?: string }) =>
       window.api ? unwrap(window.api.reference.getLatestExchangeRate(input)) : mock.reference.getLatestExchangeRate(input),
     listExchangeRates: (filters?: { fromCurrencyId?: number; toCurrencyId?: number; page?: number; pageSize?: number }) =>
       window.api ? unwrap(window.api.reference.listExchangeRates(filters)) : mock.reference.listExchangeRates(filters),
-    listCategories: (filters?: unknown) =>
-      window.api ? unwrap(window.api.reference.listCategories(filters)) : mock.reference.listCategories(),
+    listCategories: (filters?: { categoryType?: 'EXPENSE' | 'REVENUE'; includeInactive?: boolean }) =>
+      window.api ? unwrap(window.api.reference.listCategories(filters)) : mock.reference.listCategories(filters),
     createCategory: (input: { name: string; categoryType: 'EXPENSE' | 'REVENUE'; description?: string }) =>
       window.api ? unwrap(window.api.reference.createCategory(input)) : mock.reference.createCategory(input),
+    updateCategory: (input: { id: number; name?: string; description?: string | null; isActive?: boolean }) =>
+      window.api ? unwrap(window.api.reference.updateCategory(input)) : mock.reference.updateCategory(input),
     deactivateCategory: (id: number) =>
       window.api ? unwrap(window.api.reference.deactivateCategory(id)) : mock.reference.deactivateCategory(id),
     listTransferStatuses: () =>
@@ -937,8 +1095,8 @@ export const api = {
     getById: (id: number) => (window.api ? unwrap(window.api.customers.getById(id)) : mock.customers.getById(id)),
     create: (input: { fullName: string; phone?: string; nationalId?: string; address?: string; notes?: string }) =>
       window.api ? unwrap(window.api.customers.create(input)) : mock.customers.create(input),
-    update: (input: { id: number; fullName?: string; phone?: string; nationalId?: string; address?: string; notes?: string; isActive?: boolean }) =>
-      window.api ? unwrap(window.api.customers.update(input)) : mock.customers.update(input),
+    update: (input: { id: number; fullName?: string; phone?: string | null; nationalId?: string | null; address?: string | null; notes?: string | null; isActive?: boolean }) =>
+      window.api ? unwrap(window.api.customers.update(input)) : mock.customers.update({ ...input, phone: input.phone ?? undefined, nationalId: input.nationalId ?? undefined, address: input.address ?? undefined, notes: input.notes ?? undefined }),
     deactivate: (id: number) => (window.api ? unwrap(window.api.customers.deactivate(id)) : mock.customers.deactivate(id))
   },
   cashboxes: {
@@ -948,20 +1106,30 @@ export const api = {
       window.api ? unwrap(window.api.cashboxes.getBalance(cashboxId)) : mock.cashboxes.getBalance(cashboxId),
     create: (input: { name: string; currencyId: number; openingBalance: string }) =>
       window.api ? unwrap(window.api.cashboxes.create(input)) : mock.cashboxes.create(input),
+    update: (input: { id: number; name?: string; isActive?: boolean }) =>
+      window.api ? unwrap(window.api.cashboxes.update(input)) : mock.cashboxes.update(input),
+    deactivate: (id: number) =>
+      window.api ? unwrap(window.api.cashboxes.deactivate(id)) : mock.cashboxes.deactivate(id),
     recordMovement: (input: { cashboxId: number; transactionType: 'EXPENSE' | 'REVENUE' | 'ADJUSTMENT'; direction?: 'IN' | 'OUT'; amount: string; description?: string; idempotencyKey?: string }) =>
       window.api ? unwrap(window.api.cashboxes.recordMovement({ ...input, idempotencyKey: input.idempotencyKey ?? makeIdempotencyKey('cb-mov') })) : mock.cashboxes.recordMovement(input),
     transfer: (input: { fromCashboxId: number; toCashboxId: number; amount: string; description?: string; idempotencyKey?: string }) =>
       window.api ? unwrap(window.api.cashboxes.transfer({ ...input, idempotencyKey: input.idempotencyKey ?? makeIdempotencyKey('cb-tr') })) : mock.cashboxes.transfer(input),
     reverseMovement: (input: { transactionId: number; reason: string; idempotencyKey?: string }) =>
       window.api ? unwrap(window.api.cashboxes.reverseMovement({ ...input, idempotencyKey: input.idempotencyKey ?? makeIdempotencyKey('cb-rev') })) : mock.cashboxes.reverseMovement(input),
-    getStatement: (cashboxId: number, filters?: { fromDate?: string; toDate?: string }) =>
-      window.api ? unwrap(window.api.cashboxes.getStatement(cashboxId, filters)) : mock.cashboxes.getStatement(cashboxId)
+    getStatement: (cashboxId: number, filters?: { fromDate?: string; toDate?: string; page?: number; pageSize?: number; sortBy?: string; sortDir?: 'asc' | 'desc' }) =>
+      window.api ? unwrap(window.api.cashboxes.getStatement(cashboxId, filters)) : mock.cashboxes.getStatement(cashboxId, filters)
   },
   partners: {
     list: (filters?: { query?: string; partnerType?: 'AGENT' | 'OFFICE'; includeInactive?: boolean; page?: number; pageSize?: number }) =>
       window.api ? unwrap(window.api.partners.list(filters)) : mock.partners.list(filters),
+    getById: (id: number) =>
+      window.api ? unwrap(window.api.partners.getById(id)) : mock.partners.getById(id),
     create: (input: { name: string; partnerType: 'AGENT' | 'OFFICE'; phone?: string; country?: string; city?: string; address?: string; notes?: string }) =>
       window.api ? unwrap(window.api.partners.create(input)) : mock.partners.create(input),
+    update: (input: { id: number; name?: string; partnerType?: 'AGENT' | 'OFFICE'; phone?: string | null; country?: string | null; city?: string | null; address?: string | null; notes?: string | null; isActive?: boolean }) =>
+      window.api ? unwrap(window.api.partners.update(input)) : mock.partners.update(input),
+    deactivate: (id: number) =>
+      window.api ? unwrap(window.api.partners.deactivate(id)) : mock.partners.deactivate(id),
     getBalances: (partnerId: number) =>
       window.api ? unwrap(window.api.partners.getBalances(partnerId)) : mock.partners.getBalances(partnerId),
     openAccount: (input: { partnerId: number; currencyId: number; openingBalance: string }) =>
@@ -970,17 +1138,17 @@ export const api = {
       window.api ? unwrap(window.api.partners.recordMovement({ ...input, idempotencyKey: input.idempotencyKey ?? makeIdempotencyKey('pt-mov') })) : mock.partners.recordMovement(input),
     reverseMovement: (input: { transactionId: number; reason: string; idempotencyKey?: string }) =>
       window.api ? unwrap(window.api.partners.reverseMovement({ ...input, idempotencyKey: input.idempotencyKey ?? makeIdempotencyKey('pt-rev') })) : mock.partners.reverseMovement(input),
-    getStatement: (partnerAccountId: number, filters?: { fromDate?: string; toDate?: string }) =>
-      window.api ? unwrap(window.api.partners.getStatement(partnerAccountId, filters)) : mock.partners.getStatement(partnerAccountId),
+    getStatement: (partnerAccountId: number, filters?: { fromDate?: string; toDate?: string; page?: number; pageSize?: number; sortBy?: string; sortDir?: 'asc' | 'desc' }) =>
+      window.api ? unwrap(window.api.partners.getStatement(partnerAccountId, filters)) : mock.partners.getStatement(partnerAccountId, filters),
     listFeeRules: (partnerId: number, includeInactive = false) =>
-      window.api ? unwrap(window.api.partners.listFeeRules(partnerId, includeInactive)) : mock.partners.listFeeRules(partnerId),
+      window.api ? unwrap(window.api.partners.listFeeRules(partnerId, includeInactive)) : mock.partners.listFeeRules(partnerId, includeInactive),
     createFeeRule: (input: { partnerId: number; feeType: 'DELIVERY_COMMISSION' | 'OTHER'; calculationType: 'FIXED' | 'PERCENTAGE'; fixedAmount?: string; percentage?: string; currencyId?: number; minAmount?: string; maxAmount?: string }) =>
       window.api ? unwrap(window.api.partners.createFeeRule(input)) : mock.partners.createFeeRule(input),
     deactivateFeeRule: (id: number) =>
       window.api ? unwrap(window.api.partners.deactivateFeeRule(id)) : mock.partners.deactivateFeeRule(id)
   },
   transfers: {
-    search: (filters?: { transferNumber?: string; statusCode?: string; transferType?: 'LOCAL' | 'EXTERNAL'; page?: number; pageSize?: number }) =>
+    search: (filters?: { query?: string; transferNumber?: string; statusCode?: string; transferType?: 'LOCAL' | 'EXTERNAL'; fromDate?: string; toDate?: string; page?: number; pageSize?: number }) =>
       window.api ? unwrap(window.api.transfers.search(filters)) : mock.transfers.search(filters),
     getById: (id: number) => (window.api ? unwrap(window.api.transfers.getById(id)) : mock.transfers.getById(id)),
     create: (input: {
@@ -999,8 +1167,8 @@ export const api = {
       idempotencyKey?: string;
     }) =>
       window.api ? unwrap(window.api.transfers.create({ ...input, idempotencyKey: input.idempotencyKey ?? makeIdempotencyKey('tr-new') })) : mock.transfers.create(input),
-    transitionStatus: (input: { transferId: number; targetStatusCode: 'PROCESSING' | 'READY'; notes?: string }) =>
-      window.api ? unwrap(window.api.transfers.transitionStatus(input)) : mock.transfers.transitionStatus(input),
+    transitionStatus: (input: { transferId: number; targetStatusCode: 'PROCESSING' | 'READY' | 'RETURNED'; reason?: string; notes?: string; idempotencyKey?: string }) =>
+      window.api ? unwrap(window.api.transfers.transitionStatus({ ...input, idempotencyKey: input.idempotencyKey ?? makeIdempotencyKey('tr-st') })) : mock.transfers.transitionStatus(input),
     deliver: (input: {
       transferId: number;
       receiverCustomerId: number;
@@ -1023,31 +1191,34 @@ export const api = {
       window.api ? unwrap(window.api.transfers.addCharge({ ...input, idempotencyKey: input.idempotencyKey ?? makeIdempotencyKey('tr-chg') })) : mock.transfers.addCharge(input)
   },
   shipments: {
-    search: (filters?: { trackingNumber?: string; statusCode?: string; page?: number; pageSize?: number }) =>
+    search: (filters?: { query?: string; trackingNumber?: string; statusCode?: string; page?: number; pageSize?: number }) =>
       window.api ? unwrap(window.api.shipments.search(filters)) : mock.shipments.search(filters),
     getById: (id: number) => (window.api ? unwrap(window.api.shipments.getById(id)) : mock.shipments.getById(id)),
-    create: (input: { senderCustomerId?: number; senderPartnerId?: number; receiverCustomerId?: number; externalPartnerId?: number; origin?: string; destination?: string; description?: string; weight?: string; quantity?: number; shippingFee?: string; currencyId?: number; transferId?: number; notes?: string }) =>
-      window.api ? unwrap(window.api.shipments.create(input)) : mock.shipments.create(input),
+    create: (input: { senderCustomerId?: number; senderPartnerId?: number; receiverCustomerId?: number; externalPartnerId?: number; origin?: string; destination?: string; description?: string; weight?: string; quantity?: number; shippingFee?: string; currencyId?: number; cashboxId?: number; transferId?: number; notes?: string; idempotencyKey?: string }) =>
+      window.api ? unwrap(window.api.shipments.create({ ...input, idempotencyKey: input.idempotencyKey ?? makeIdempotencyKey('sh-new') })) : mock.shipments.create(input),
     updateStatus: (input: { shipmentId: number; statusCode: string; location?: string; notes?: string }) =>
       window.api ? unwrap(window.api.shipments.updateStatus(input)) : mock.shipments.updateStatus(input)
   },
   invoices: {
-    search: (filters?: { invoiceNumber?: string; status?: string; customerId?: number; page?: number; pageSize?: number }) =>
-      window.api ? unwrap(window.api.invoices.search(filters)) : mock.invoices.search(),
+    search: (filters?: { query?: string; invoiceNumber?: string; status?: string; customerId?: number; page?: number; pageSize?: number }) =>
+      window.api ? unwrap(window.api.invoices.search(filters)) : mock.invoices.search(filters),
     getById: (id: number) => (window.api ? unwrap(window.api.invoices.getById(id)) : mock.invoices.getById(id)),
-    create: (input: { customerId?: number; transferId?: number; shipmentId?: number; currencyId: number; discount?: string; items: Array<{ description: string; quantity: string; unitPrice: string }> }) =>
-      window.api ? unwrap(window.api.invoices.create(input)) : mock.invoices.create(input),
+    create: (input: { customerId?: number; transferId?: number; shipmentId?: number; currencyId: number; discount?: string; items: Array<{ description: string; quantity: string; unitPrice: string }>; idempotencyKey?: string }) =>
+      window.api ? unwrap(window.api.invoices.create({ ...input, idempotencyKey: input.idempotencyKey ?? makeIdempotencyKey('inv-new') })) : mock.invoices.create(input),
     cancel: (input: { invoiceId: number; reason: string }) =>
       window.api ? unwrap(window.api.invoices.cancel(input)) : mock.invoices.cancel(input)
   },
   system: {
     reconcile: () => (window.api ? unwrap(window.api.system.reconcile()) : mock.system.reconcile()),
-    createBackup: (targetPath: string) =>
+    getDashboardSummary: () => (window.api ? unwrap(window.api.system.getDashboardSummary()) : mock.system.getDashboardSummary()),
+    createBackup: (targetPath?: string) =>
       window.api ? unwrap(window.api.system.createBackup(targetPath)) : mock.system.createBackup(targetPath),
-    verifyBackup: (backupPath: string) =>
+    verifyBackup: (backupPath?: string) =>
       window.api ? unwrap(window.api.system.verifyBackup(backupPath)) : mock.system.verifyBackup(),
-    listAuditLogs: (filters?: { tableName?: string; recordId?: number; action?: string; page?: number; pageSize?: number }) =>
-      window.api ? unwrap(window.api.system.listAuditLogs(filters)) : mock.system.listAuditLogs(),
+    restoreBackup: (backupPath?: string) =>
+      window.api ? unwrap(window.api.system.restoreBackup(backupPath)) : mock.system.restoreBackup(backupPath),
+    listAuditLogs: (filters?: { tableName?: string; recordId?: number; userId?: number; action?: string; page?: number; pageSize?: number }) =>
+      window.api ? unwrap(window.api.system.listAuditLogs(filters)) : mock.system.listAuditLogs(filters),
     listNotifications: (unreadOnly = false) =>
       window.api ? unwrap(window.api.system.listNotifications(unreadOnly)) : mock.system.listNotifications(unreadOnly),
     markNotificationRead: (id: number) =>
@@ -1057,10 +1228,12 @@ export const api = {
     getStatus: () => (window.api ? unwrap(window.api.sync.getStatus()) : mock.sync.getStatus()),
     setEdition: (input: { edition: 'OFFLINE' | 'ONLINE_SYNC'; syncApiUrl?: string; tenantId?: string }) =>
       window.api ? unwrap(window.api.sync.setEdition(input)) : mock.sync.setEdition(input),
-    push: () => (window.api ? unwrap(window.api.sync.push()) : mock.sync.push()),
-    pull: () => (window.api ? unwrap(window.api.sync.pull()) : mock.sync.pull()),
+    push: (input?: { batchSize?: number; bearerToken?: string }): Promise<SyncPushResultDto> =>
+      window.api ? unwrap(window.api.sync.push(input)) : mock.sync.push(),
+    pull: (input?: { bearerToken?: string }): Promise<SyncPullResultDto> =>
+      window.api ? unwrap(window.api.sync.pull(input)) : mock.sync.pull(),
     listConflicts: (onlyOpen = true) =>
-      window.api ? unwrap(window.api.sync.listConflicts(onlyOpen)) : mock.sync.listConflicts(),
+      window.api ? unwrap(window.api.sync.listConflicts(onlyOpen)) : mock.sync.listConflicts(onlyOpen),
     resolveConflict: (input: { conflictId: number; resolution: 'RESOLVED_LOCAL' | 'RESOLVED_SERVER' | 'DISMISSED' }) =>
       window.api ? unwrap(window.api.sync.resolveConflict(input)) : mock.sync.resolveConflict(input)
   }

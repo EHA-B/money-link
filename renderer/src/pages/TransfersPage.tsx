@@ -1,6 +1,6 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import {
-  PlusCircle, Search, Printer, CheckCircle2, Ban, UserPlus, Download, Copy, ShieldAlert, Clock
+  PlusCircle, Search, Printer, CheckCircle2, Ban, UserPlus, Download, Copy, ShieldAlert, Clock, RotateCcw, ChevronLeft, ChevronRight
 } from 'lucide-react';
 import { Modal, SlideOver, StatusBadge, EmptyState } from '../components/ui';
 import { BrandLogo } from '../components/BrandLogo';
@@ -13,12 +13,16 @@ import {
 } from '../lib/format';
 import type {
   AppLocale, CashboxDto, CurrencyDto, CustomerDto, ExternalPartnerDto, FeePaidBy,
-  FinancialCategoryDto, TransferDetailDto, TransferDto
+  FinancialCategoryDto, StatusDto, TransferDetailDto, TransferDto, TransferType, UserDto
 } from '../types/api';
+
+const PAGE_SIZE = 20;
 
 export function TransfersPage({
   locale,
+  user,
   transfers,
+  transferStatuses,
   currencies,
   customers,
   partners,
@@ -32,7 +36,9 @@ export function TransfersPage({
   onToast
 }: {
   locale: AppLocale;
+  user: UserDto;
   transfers: TransferDto[];
+  transferStatuses: StatusDto[];
   currencies: CurrencyDto[];
   customers: CustomerDto[];
   partners: ExternalPartnerDto[];
@@ -46,8 +52,26 @@ export function TransfersPage({
   onToast: (tone: 'success' | 'error' | 'info', msg: string) => void;
 }) {
   const isAr = locale === 'ar';
+  const perms = useMemo(() => new Set(user.permissions ?? []), [user.permissions]);
+  const isAdmin = user.roles.includes('ADMIN');
+  const canCreate = isAdmin || perms.has('TRANSFER_CREATE');
+  const canEdit = isAdmin || perms.has('TRANSFER_EDIT');
+  const canDeliver = isAdmin || perms.has('TRANSFER_DELIVER');
+  const canCancel = isAdmin || perms.has('TRANSFER_CANCEL');
+  const canAddCharge = isAdmin || perms.has('TRANSFER_EDIT') || perms.has('EXPENSE_CREATE') || perms.has('REVENUE_CREATE');
+
+  // Server-side search & pagination state
   const [statusFilter, setStatusFilter] = useState<string>('');
+  const [typeFilter, setTypeFilter] = useState<'' | TransferType>('');
+  const [fromDate, setFromDate] = useState('');
+  const [toDate, setToDate] = useState('');
   const [searchQuery, setSearchQuery] = useState('');
+  const [page, setPage] = useState(1);
+  const [serverRows, setServerRows] = useState<TransferDto[]>(transfers);
+  const [totalRows, setTotalRows] = useState(transfers.length);
+  const [totalPages, setTotalPages] = useState(1);
+  const [loadingList, setLoadingList] = useState(false);
+
   const [detail, setDetail] = useState<TransferDetailDto | null>(null);
   const [revealId, setRevealId] = useState(false);
 
@@ -55,12 +79,13 @@ export function TransfersPage({
   const [createOpen, setCreateOpen] = useState(false);
   const [deliverOpen, setDeliverOpen] = useState(false);
   const [cancelOpen, setCancelOpen] = useState(false);
+  const [returnOpen, setReturnOpen] = useState(false);
   const [chargeOpen, setChargeOpen] = useState(false);
   const [receiptOpen, setReceiptOpen] = useState(false);
   const [quickCustOpen, setQuickCustOpen] = useState(false);
 
   // Create Transfer state (Bidirectional FX + Honest Rate Lookup + CFPB Waterfall)
-  const [transferType, setTransferType] = useState<'LOCAL' | 'EXTERNAL'>('EXTERNAL');
+  const [transferType, setTransferType] = useState<TransferType>('EXTERNAL');
   const [senderKind, setSenderKind] = useState<'CUSTOMER' | 'PARTNER'>('CUSTOMER');
   const [senderCustomerId, setSenderCustomerId] = useState('');
   const [senderPartnerId, setSenderPartnerId] = useState('');
@@ -84,12 +109,14 @@ export function TransfersPage({
   const [qcPhone, setQcPhone] = useState('');
   const [qcNationalId, setQcNationalId] = useState('');
 
-  // Deliver Transfer state (Active KYC Verification — NO blind auto-trust!)
+  // Deliver Transfer state (Strict XOR Payout Source + Active KYC Verification)
   const [delReceiverId, setDelReceiverId] = useState('');
+  const [delPayoutSource, setDelPayoutSource] = useState<'CASHBOX' | 'PARTNER'>('CASHBOX');
   const [delPartnerId, setDelPartnerId] = useState('');
   const [delCashboxId, setDelCashboxId] = useState('');
   const [delFee, setDelFee] = useState('0');
-  const [delFeePaidBy, setDelFeePaidBy] = useState<FeePaidBy>('PARTNER');
+  const [delFeeCurrencyId, setDelFeeCurrencyId] = useState('');
+  const [delFeePaidBy, setDelFeePaidBy] = useState<FeePaidBy>('RECEIVER');
   const [deductFeeFromReceiver, setDeductFeeFromReceiver] = useState(false);
   const [delVerifiedName, setDelVerifiedName] = useState('');
   const [delVerifiedPhone, setDelVerifiedPhone] = useState('');
@@ -97,12 +124,16 @@ export function TransfersPage({
   const [kycConfirmed, setKycConfirmed] = useState(false);
   const [delNotes, setDelNotes] = useState('');
 
-  // Cancel & Charge
+  // Cancel, Return & Charge
   const [cancelReason, setCancelReason] = useState('');
+  const [returnReason, setReturnReason] = useState('');
+  const [returnNotes, setReturnNotes] = useState('');
   const [chgCategoryId, setChgCategoryId] = useState('');
   const [chgAmount, setChgAmount] = useState('');
   const [chgCurrencyId, setChgCurrencyId] = useState('');
+  const [chgTarget, setChgTarget] = useState<'NONE' | 'CASHBOX' | 'PARTNER'>('NONE');
   const [chgCashboxId, setChgCashboxId] = useState('');
+  const [chgPartnerId, setChgPartnerId] = useState('');
   const [chgDesc, setChgDesc] = useState('');
 
   const currById = useMemo(() => new Map(currencies.map((c) => [c.id, c])), [currencies]);
@@ -114,6 +145,32 @@ export function TransfersPage({
     [cashboxes, sourceCurrencyId]
   );
 
+  const fetchTransfers = useCallback(async () => {
+    setLoadingList(true);
+    try {
+      const res = await api.transfers.search({
+        ...(searchQuery.trim() ? { query: searchQuery.trim() } : {}),
+        ...(statusFilter ? { statusCode: statusFilter } : {}),
+        ...(typeFilter ? { transferType: typeFilter } : {}),
+        ...(fromDate ? { fromDate } : {}),
+        ...(toDate ? { toDate } : {}),
+        page,
+        pageSize: PAGE_SIZE
+      });
+      setServerRows(res.rows);
+      setTotalRows(res.total);
+      setTotalPages(res.totalPages);
+    } catch (err) {
+      onToast('error', formatApiError(err, locale));
+    } finally {
+      setLoadingList(false);
+    }
+  }, [searchQuery, statusFilter, typeFilter, fromDate, toDate, page, locale, onToast]);
+
+  useEffect(() => {
+    void fetchTransfers();
+  }, [fetchTransfers, transfers]);
+
   useEffect(() => {
     if (currencies.length > 0 && !sourceCurrencyId) {
       setSourceCurrencyId(String(currencies[0].id));
@@ -121,16 +178,21 @@ export function TransfersPage({
     }
   }, [currencies, sourceCurrencyId]);
 
-  // Auto-select sole matching cashbox when exactly 1 exists (TapTap Send ergonomics)
+  // Keep cashboxId strictly synced with senderKind & sourceCurrencyId
   useEffect(() => {
-    if (matchingSourceCashboxes.length === 1 && !cashboxId) {
-      setCashboxId(String(matchingSourceCashboxes[0].id));
+    if (senderKind === 'PARTNER') {
+      if (cashboxId) setCashboxId('');
+      return;
     }
-  }, [matchingSourceCashboxes, cashboxId]);
+    const stillValid = matchingSourceCashboxes.some((cb) => String(cb.id) === cashboxId);
+    if (!stillValid) {
+      setCashboxId(matchingSourceCashboxes[0] ? String(matchingSourceCashboxes[0].id) : '');
+    }
+  }, [senderKind, matchingSourceCashboxes, cashboxId]);
 
   useEffect(() => {
-    if (openCreateSignal > 0) setCreateOpen(true);
-  }, [openCreateSignal]);
+    if (openCreateSignal > 0 && canCreate) setCreateOpen(true);
+  }, [openCreateSignal, canCreate]);
 
   useEffect(() => {
     if (selectedTransferId) void loadTransferDetail(selectedTransferId);
@@ -178,8 +240,8 @@ export function TransfersPage({
   const feeNum = Number(feeAmount || 0);
   const totalCollected = srcNum + feeNum;
 
-  const selectedSourceCb = matchingSourceCashboxes.find((c) => c.id === Number(cashboxId));
-  const projectedSourceCbBalance = selectedSourceCb ? Number(selectedSourceCb.currentBalance) + srcNum : null;
+  const selectedSourceCb = senderKind === 'CUSTOMER' ? matchingSourceCashboxes.find((c) => c.id === Number(cashboxId)) : undefined;
+  const projectedSourceCbBalance = selectedSourceCb ? Number(selectedSourceCb.currentBalance) + srcNum + feeNum : null;
 
   async function loadTransferDetail(id: number) {
     try {
@@ -192,25 +254,30 @@ export function TransfersPage({
 
   const resolvedName = (tr: TransferDto, role: 'sender' | 'receiver') => {
     if (role === 'sender') {
+      if (tr.senderCustomerName) return tr.senderCustomerName;
+      if (tr.senderPartnerName) return tr.senderPartnerName;
       if (tr.senderCustomerId) return custById.get(tr.senderCustomerId)?.fullName ?? `#${tr.senderCustomerId}`;
       if (tr.senderPartnerId) return partnerById.get(tr.senderPartnerId)?.name ?? `#${tr.senderPartnerId}`;
       return '—';
     }
+    if (tr.receiverCustomerName) return tr.receiverCustomerName;
     return tr.receiverCustomerId ? (custById.get(tr.receiverCustomerId)?.fullName ?? `#${tr.receiverCustomerId}`) : '—';
   };
 
-  const filteredTransfers = useMemo(() => {
-    const q = searchQuery.trim().toLowerCase();
-    return transfers.filter((t) => {
-      if (statusFilter && t.statusCode !== statusFilter) return false;
-      if (!q) return true;
-      return (
-        t.transferNumber.toLowerCase().includes(q) ||
-        resolvedName(t, 'sender').toLowerCase().includes(q) ||
-        resolvedName(t, 'receiver').toLowerCase().includes(q)
-      );
-    });
-  }, [transfers, statusFilter, searchQuery, custById, partnerById]);
+  const filteredTransfers = serverRows;
+
+  const statusTabs = useMemo(() => {
+    if (transferStatuses.length > 0) {
+      return [...transferStatuses].sort((a, b) => a.sortOrder - b.sortOrder).map((s) => ({
+        code: s.code,
+        label: isAr ? (TRANSFER_STATUS_META[s.code]?.ar ?? s.name) : (TRANSFER_STATUS_META[s.code]?.en ?? s.name)
+      }));
+    }
+    return ['PENDING', 'PROCESSING', 'READY', 'DELIVERED', 'CANCELLED', 'RETURNED'].map((code) => ({
+      code,
+      label: isAr ? (TRANSFER_STATUS_META[code]?.ar ?? code) : (TRANSFER_STATUS_META[code]?.en ?? code)
+    }));
+  }, [transferStatuses, isAr]);
 
   function handleExportCsv() {
     exportRowsToCsv(
@@ -263,12 +330,16 @@ export function TransfersPage({
       onToast('error', isAr ? 'أدخل سعر الصرف لهذا الزوج من العملات.' : 'Enter a valid exchange rate.');
       return;
     }
+    if (senderKind === 'CUSTOMER' && !cashboxId) {
+      onToast('error', isAr ? 'يجب اختيار صندوق لتوريد الحوالة النقدية.' : 'Select a cashbox for customer transfer.');
+      return;
+    }
     setSubmitting(true);
     try {
       const created = await api.transfers.create({
         transferType,
         ...(senderKind === 'CUSTOMER'
-          ? { senderCustomerId: Number(senderCustomerId) }
+          ? { senderCustomerId: Number(senderCustomerId), cashboxId: Number(cashboxId) }
           : { senderPartnerId: Number(senderPartnerId), ...(onBehalfCustomerId ? { onBehalfOfCustomerId: Number(onBehalfCustomerId) } : {}) }),
         ...(receiverCustomerId ? { receiverCustomerId: Number(receiverCustomerId) } : {}),
         sourceCurrencyId: Number(sourceCurrencyId),
@@ -276,10 +347,10 @@ export function TransfersPage({
         sourceAmount: srcNum.toFixed(srcCurr?.decimalPlaces ?? 2),
         ...(Number(sourceCurrencyId) !== Number(destCurrencyId) ? { exchangeRate } : {}),
         feeAmount: feeAmount || '0',
-        ...(cashboxId ? { cashboxId: Number(cashboxId) } : {}),
         notes: notes || undefined
       });
       await onRefreshAll();
+      await fetchTransfers();
       setCreateOpen(false);
       setSourceAmount(''); setTargetDestAmount(''); setFeeAmount('0'); setNotes('');
       setDetail(created);
@@ -297,6 +368,7 @@ export function TransfersPage({
       const updated = await api.transfers.transitionStatus({ transferId: detail.transfer.id, targetStatusCode });
       setDetail(updated);
       await onRefreshAll();
+      await fetchTransfers();
       onToast('success', isAr ? `تم تحديث الحالة إلى ${TRANSFER_STATUS_META[targetStatusCode].ar}` : `Status updated to ${targetStatusCode}`);
     } catch (err) {
       onToast('error', formatApiError(err, locale));
@@ -306,11 +378,13 @@ export function TransfersPage({
   function openDeliveryModal() {
     if (!detail) return;
     setDelReceiverId(detail.transfer.receiverCustomerId ? String(detail.transfer.receiverCustomerId) : '');
-    setDelPartnerId('');
     const destCbs = cashboxes.filter((cb) => cb.isActive && cb.currencyId === detail.transfer.destinationCurrencyId);
-    setDelCashboxId(destCbs.length === 1 ? String(destCbs[0].id) : '');
+    setDelPayoutSource(destCbs.length > 0 ? 'CASHBOX' : 'PARTNER');
+    setDelPartnerId('');
+    setDelCashboxId(destCbs[0] ? String(destCbs[0].id) : '');
     setDelFee('0');
-    setDelFeePaidBy('PARTNER');
+    setDelFeeCurrencyId(String(detail.transfer.destinationCurrencyId));
+    setDelFeePaidBy('RECEIVER');
     setDeductFeeFromReceiver(false);
     // Active KYC: do NOT prefill verified National ID blindly — cashier must verify physically!
     setDelVerifiedName('');
@@ -324,24 +398,35 @@ export function TransfersPage({
   async function handleDeliver(e: React.FormEvent) {
     e.preventDefault();
     if (!detail || !kycConfirmed) return;
+    if (delPayoutSource === 'CASHBOX' && !delCashboxId) {
+      onToast('error', isAr ? 'اختر صندوق الصرف.' : 'Select a payout cashbox.');
+      return;
+    }
+    if (delPayoutSource === 'PARTNER' && !delPartnerId) {
+      onToast('error', isAr ? 'اختر شريك التسليم.' : 'Select a delivery partner.');
+      return;
+    }
     setSubmitting(true);
     try {
       const df = Number(delFee || 0);
+      const feeCurrIdNum = Number(delFeeCurrencyId || detail.transfer.destinationCurrencyId);
+      const sameFeeCurr = feeCurrIdNum === detail.transfer.destinationCurrencyId;
       const destAmt = Number(detail.transfer.destinationAmount);
       const deliveredAmt =
-        delFeePaidBy === 'RECEIVER' && deductFeeFromReceiver && df > 0
+        delFeePaidBy === 'RECEIVER' && deductFeeFromReceiver && df > 0 && sameFeeCurr
           ? String(Math.max(0, destAmt - df))
           : detail.transfer.destinationAmount;
 
       const updated = await api.transfers.deliver({
         transferId: detail.transfer.id,
         receiverCustomerId: Number(delReceiverId),
-        ...(delPartnerId ? { deliveryPartnerId: Number(delPartnerId) } : {}),
+        ...(delPayoutSource === 'PARTNER'
+          ? { deliveryPartnerId: Number(delPartnerId) }
+          : { cashboxId: Number(delCashboxId) }),
         deliveryFee: delFee || '0',
-        ...(df > 0 ? { deliveryFeeCurrencyId: detail.transfer.destinationCurrencyId } : {}),
+        ...(df > 0 ? { deliveryFeeCurrencyId: feeCurrIdNum } : {}),
         feePaidBy: delFeePaidBy,
         amountDelivered: deliveredAmt,
-        ...(delCashboxId ? { cashboxId: Number(delCashboxId) } : {}),
         verifiedName: delVerifiedName || undefined,
         verifiedPhone: delVerifiedPhone || undefined,
         verifiedNationalId: delVerifiedNationalId || undefined,
@@ -350,6 +435,7 @@ export function TransfersPage({
       setDetail(updated);
       setDeliverOpen(false);
       await onRefreshAll();
+      await fetchTransfers();
       onToast('success', isAr ? 'تم تسليم الحوالة وتوثيق التحقق من الهوية' : 'Transfer delivered and verified');
     } catch (err) {
       onToast('error', formatApiError(err, locale));
@@ -368,7 +454,33 @@ export function TransfersPage({
       setCancelOpen(false);
       setCancelReason('');
       await onRefreshAll();
+      await fetchTransfers();
       onToast('info', isAr ? 'تم إلغاء الحوالة وإنشاء القيود العكسية الموثّقة' : 'Transfer cancelled with reversals');
+    } catch (err) {
+      onToast('error', formatApiError(err, locale));
+    } finally {
+      setSubmitting(false);
+    }
+  }
+
+  async function handleReturn(e: React.FormEvent) {
+    e.preventDefault();
+    if (!detail) return;
+    setSubmitting(true);
+    try {
+      const updated = await api.transfers.transitionStatus({
+        transferId: detail.transfer.id,
+        targetStatusCode: 'RETURNED',
+        reason: returnReason.trim(),
+        notes: returnNotes.trim() || undefined
+      });
+      setDetail(updated);
+      setReturnOpen(false);
+      setReturnReason('');
+      setReturnNotes('');
+      await onRefreshAll();
+      await fetchTransfers();
+      onToast('info', isAr ? 'تم إرجاع الحوالة وإنشاء القيود العكسية الموثّقة' : 'Transfer returned with reversals');
     } catch (err) {
       onToast('error', formatApiError(err, locale));
     } finally {
@@ -389,13 +501,14 @@ export function TransfersPage({
         chargeType: cat.categoryType,
         amount: chgAmount,
         currencyId: Number(chgCurrencyId || detail.transfer.sourceCurrencyId),
-        ...(chgCashboxId ? { cashboxId: Number(chgCashboxId) } : {}),
+        ...(chgTarget === 'CASHBOX' && chgCashboxId ? { cashboxId: Number(chgCashboxId) } : {}),
+        ...(chgTarget === 'PARTNER' && chgPartnerId ? { partnerId: Number(chgPartnerId) } : {}),
         description: chgDesc || undefined
       });
       await loadTransferDetail(detail.transfer.id);
       await onRefreshAll();
       setChargeOpen(false);
-      setChgAmount(''); setChgDesc('');
+      setChgAmount(''); setChgDesc(''); setChgTarget('NONE'); setChgCashboxId(''); setChgPartnerId('');
       onToast('success', isAr ? 'تم تسجيل البند المالي على الحوالة' : 'Charge posted');
     } catch (err) {
       onToast('error', formatApiError(err, locale));
@@ -426,9 +539,10 @@ export function TransfersPage({
   const destCashboxesForDetail = detail
     ? cashboxes.filter((cb) => cb.isActive && cb.currencyId === detail.transfer.destinationCurrencyId)
     : [];
-  const delSelectedCb = destCashboxesForDetail.find((c) => c.id === Number(delCashboxId));
+  const delSelectedCb = delPayoutSource === 'CASHBOX' ? destCashboxesForDetail.find((c) => c.id === Number(delCashboxId)) : undefined;
+  const delSameFeeCurr = detail ? Number(delFeeCurrencyId || detail.transfer.destinationCurrencyId) === detail.transfer.destinationCurrencyId : true;
   const delNetPayout = detail
-    ? delFeePaidBy === 'RECEIVER' && deductFeeFromReceiver
+    ? delFeePaidBy === 'RECEIVER' && deductFeeFromReceiver && delSameFeeCurr
       ? Math.max(0, Number(detail.transfer.destinationAmount) - Number(delFee || 0))
       : Number(detail.transfer.destinationAmount)
     : 0;
@@ -447,56 +561,106 @@ export function TransfersPage({
             <Download className="h-4 w-4" />
             <span>{isAr ? 'تصدير' : 'CSV'}</span>
           </button>
-          <button type="button" onClick={() => setCreateOpen(true)} className="tm-btn-primary flex items-center gap-1.5">
-            <PlusCircle className="h-4 w-4" />
-            <span>{isAr ? 'حوالة جديدة' : 'New Transfer'}</span>
-          </button>
+          {canCreate && (
+            <button type="button" onClick={() => setCreateOpen(true)} className="tm-btn-primary flex items-center gap-1.5">
+              <PlusCircle className="h-4 w-4" />
+              <span>{isAr ? 'حوالة جديدة' : 'New Transfer'}</span>
+            </button>
+          )}
         </div>
       </div>
 
       {/* Filters Toolbar */}
-      <div className="tm-sheet flex flex-wrap items-center justify-between gap-3 p-3">
-        <div className="flex flex-wrap gap-1.5">
-          {[
-            { code: '', label: isAr ? `الكل (${transfers.length})` : `All (${transfers.length})` },
-            { code: 'PENDING', label: isAr ? 'قيد الانتظار' : 'Pending' },
-            { code: 'PROCESSING', label: isAr ? 'قيد المعالجة' : 'Processing' },
-            { code: 'READY', label: isAr ? 'جاهز للتسليم' : 'Ready' },
-            { code: 'DELIVERED', label: isAr ? 'تم التسليم' : 'Delivered' },
-            { code: 'CANCELLED', label: isAr ? 'ملغاة' : 'Cancelled' },
-            { code: 'RETURNED', label: isAr ? 'مرتجعة' : 'Returned' }
-          ].map((tab) => {
-            const active = statusFilter === tab.code;
-            return (
-              <button
-                key={tab.code}
-                type="button"
-                onClick={() => setStatusFilter(tab.code)}
-                className="min-h-[34px] border px-3 text-[12px] font-semibold transition-colors"
-                style={{
-                  borderRadius: 'var(--radius-control)',
-                  backgroundColor: active ? 'var(--brand-fill)' : 'var(--bg-surface)',
-                  borderColor: active ? 'var(--brand-fill)' : 'var(--border-hairline)',
-                  color: active ? 'var(--brand-fill-fg)' : 'var(--text-secondary)'
-                }}
-              >
-                {tab.label}
-              </button>
-            );
-          })}
+      <div className="tm-sheet space-y-3 p-3">
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div className="flex flex-wrap gap-1.5">
+            <button
+              type="button"
+              onClick={() => { setStatusFilter(''); setPage(1); }}
+              className="min-h-[34px] border px-3 text-[12px] font-semibold transition-colors"
+              style={{
+                borderRadius: 'var(--radius-control)',
+                backgroundColor: statusFilter === '' ? 'var(--brand-fill)' : 'var(--bg-surface)',
+                borderColor: statusFilter === '' ? 'var(--brand-fill)' : 'var(--border-hairline)',
+                color: statusFilter === '' ? 'var(--brand-fill-fg)' : 'var(--text-secondary)'
+              }}
+            >
+              {isAr ? `الكل (${totalRows})` : `All (${totalRows})`}
+            </button>
+            {statusTabs.map((tab) => {
+              const active = statusFilter === tab.code;
+              return (
+                <button
+                  key={tab.code}
+                  type="button"
+                  onClick={() => { setStatusFilter(tab.code); setPage(1); }}
+                  className="min-h-[34px] border px-3 text-[12px] font-semibold transition-colors"
+                  style={{
+                    borderRadius: 'var(--radius-control)',
+                    backgroundColor: active ? 'var(--brand-fill)' : 'var(--bg-surface)',
+                    borderColor: active ? 'var(--brand-fill)' : 'var(--border-hairline)',
+                    color: active ? 'var(--brand-fill-fg)' : 'var(--text-secondary)'
+                  }}
+                >
+                  {tab.label}
+                </button>
+              );
+            })}
+          </div>
+
+          <div className="relative min-w-[220px]">
+            <Search className="pointer-events-none absolute top-1/2 start-3 h-4 w-4 -translate-y-1/2" style={{ color: 'var(--text-muted)' }} />
+            <input
+              id="transfers-search"
+              name="transfers-search"
+              value={searchQuery}
+              onChange={(e) => { setSearchQuery(e.target.value); setPage(1); }}
+              placeholder={isAr ? 'رقم الحوالة أو الاسم...' : 'Ref # or name...'}
+              className="tm-input w-full ps-9 text-[13px]"
+              style={{ minHeight: '36px' }}
+            />
+          </div>
         </div>
 
-        <div className="relative min-w-[240px]">
-          <Search className="pointer-events-none absolute top-1/2 start-3 h-4 w-4 -translate-y-1/2" style={{ color: 'var(--text-muted)' }} />
+        <div className="flex flex-wrap items-center gap-2 border-t pt-2.5 text-[12px]" style={{ borderColor: 'var(--border-hairline)' }}>
+          <select
+            className="tm-input text-[12px]"
+            style={{ minHeight: '32px' }}
+            value={typeFilter}
+            onChange={(e) => { setTypeFilter(e.target.value as '' | TransferType); setPage(1); }}
+          >
+            <option value="">{isAr ? 'كل الأنواع' : 'All Types'}</option>
+            <option value="EXTERNAL">{isAr ? 'خارجية' : 'External'}</option>
+            <option value="LOCAL">{isAr ? 'محلية' : 'Local'}</option>
+          </select>
           <input
-            id="transfers-search"
-            name="transfers-search"
-            value={searchQuery}
-            onChange={(e) => setSearchQuery(e.target.value)}
-            placeholder={isAr ? 'رقم الحوالة أو الاسم...' : 'Ref # or name...'}
-            className="tm-input w-full ps-9 text-[13px]"
-            style={{ minHeight: '36px' }}
+            type="date"
+            className="tm-input tm-code text-[12px]"
+            style={{ minHeight: '32px' }}
+            value={fromDate}
+            onChange={(e) => { setFromDate(e.target.value); setPage(1); }}
+            aria-label={isAr ? 'من تاريخ' : 'From date'}
           />
+          <span style={{ color: 'var(--text-muted)' }}>→</span>
+          <input
+            type="date"
+            className="tm-input tm-code text-[12px]"
+            style={{ minHeight: '32px' }}
+            value={toDate}
+            onChange={(e) => { setToDate(e.target.value); setPage(1); }}
+            aria-label={isAr ? 'إلى تاريخ' : 'To date'}
+          />
+          {(fromDate || toDate || typeFilter || statusFilter || searchQuery) && (
+            <button
+              type="button"
+              onClick={() => { setFromDate(''); setToDate(''); setTypeFilter(''); setStatusFilter(''); setSearchQuery(''); setPage(1); }}
+              className="text-[12px] font-semibold underline"
+              style={{ color: 'var(--brand-ink)' }}
+            >
+              {isAr ? 'مسح التصفية' : 'Reset'}
+            </button>
+          )}
+          {loadingList && <span style={{ color: 'var(--text-muted)' }}>{isAr ? 'جارٍ التحديث...' : 'Loading...'}</span>}
         </div>
       </div>
 
@@ -565,6 +729,19 @@ export function TransfersPage({
                 })}
               </tbody>
             </table>
+            {totalPages > 1 && (
+              <div className="flex items-center justify-between border-t px-4 py-2.5 text-[12px]" style={{ borderColor: 'var(--border-hairline)', color: 'var(--text-muted)' }}>
+                <span>{isAr ? `صفحة ${page} من ${totalPages} (${totalRows} حوالة)` : `Page ${page} of ${totalPages} (${totalRows})`}</span>
+                <div className="flex gap-1.5">
+                  <button type="button" disabled={page <= 1} onClick={() => setPage((p) => p - 1)} className="tm-btn-secondary flex h-8 w-8 items-center justify-center px-0 disabled:opacity-40" style={{ minHeight: '32px' }}>
+                    <ChevronRight className="h-4 w-4" />
+                  </button>
+                  <button type="button" disabled={page >= totalPages} onClick={() => setPage((p) => p + 1)} className="tm-btn-secondary flex h-8 w-8 items-center justify-center px-0 disabled:opacity-40" style={{ minHeight: '32px' }}>
+                    <ChevronLeft className="h-4 w-4" />
+                  </button>
+                </div>
+              </div>
+            )}
           </div>
         )}
       </div>
@@ -784,21 +961,34 @@ export function TransfersPage({
 
             {/* Chunk 3: Settlement Cashbox & Notes */}
             <div className="grid gap-3 sm:grid-cols-2">
-              <div>
-                <label className="mb-1 block text-[12px] font-semibold">{isAr ? 'توريد نقدي إلى صندوق' : 'Cash-In Cashbox'}</label>
-                <select className="tm-input w-full" value={cashboxId} onChange={(e) => setCashboxId(e.target.value)}>
-                  <option value="">{isAr ? '— بدون حركة صندوق فورية (آجل / شريك) —' : '— Ledger only (no cash-in) —'}</option>
-                  {matchingSourceCashboxes.map((cb) => (
-                    <option key={cb.id} value={cb.id}>{cb.name} ({formatMoney(cb.currentBalance, cb.currencyCode)})</option>
-                  ))}
-                </select>
-                {projectedSourceCbBalance !== null && selectedSourceCb && (
-                  <div className="mt-1 text-[12px]" style={{ color: 'var(--text-muted)' }}>
-                    {isAr ? 'الرصيد المتوقع بعد القيد:' : 'Projected balance:'}{' '}
-                    <span className="tm-amount font-semibold">{formatMoney(projectedSourceCbBalance, selectedSourceCb.currencyCode)}</span>
-                  </div>
-                )}
-              </div>
+              {senderKind === 'CUSTOMER' ? (
+                <div>
+                  <label className="mb-1 block text-[12px] font-semibold">{isAr ? 'توريد نقدي إلى صندوق *' : 'Cash-In Cashbox *'}</label>
+                  <select className="tm-input w-full" value={cashboxId} onChange={(e) => setCashboxId(e.target.value)} required>
+                    <option value="">{isAr ? '— اختر الصندوق —' : '— Select Cashbox —'}</option>
+                    {matchingSourceCashboxes.map((cb) => (
+                      <option key={cb.id} value={cb.id}>{cb.name} ({formatMoney(cb.currentBalance, cb.currencyCode)})</option>
+                    ))}
+                  </select>
+                  {matchingSourceCashboxes.length === 0 && (
+                    <div className="mt-1 text-[12px] font-medium" style={{ color: 'var(--state-danger)' }}>
+                      {isAr ? 'لا يوجد صندوق نشط بهذه العملة. أنشئ صندوقاً أولاً.' : 'No active cashbox for this currency.'}
+                    </div>
+                  )}
+                  {projectedSourceCbBalance !== null && selectedSourceCb && (
+                    <div className="mt-1 text-[12px]" style={{ color: 'var(--text-muted)' }}>
+                      {isAr ? 'الرصيد المتوقع بعد القيد (مع الرسوم):' : 'Projected balance (incl. fee):'}{' '}
+                      <span className="tm-amount font-semibold">{formatMoney(projectedSourceCbBalance, selectedSourceCb.currencyCode)}</span>
+                    </div>
+                  )}
+                </div>
+              ) : (
+                <div className="flex items-center border px-3 py-2 text-[12px]" style={{ backgroundColor: 'var(--brand-soft)', borderColor: 'var(--brand-soft-border)', color: 'var(--brand-ink)', borderRadius: 'var(--radius-control)' }}>
+                  {isAr
+                    ? 'سيُقيد أصل الحوالة والرسوم تلقائياً على حساب الشريك المرسل بنفس العملة (دون صندوق نقدي).'
+                    : 'Principal & fee will be debited directly from the sender partner account in this currency.'}
+                </div>
+              )}
               <div>
                 <label className="mb-1 block text-[12px] font-semibold">{isAr ? 'ملاحظات التسليم' : 'Notes'}</label>
                 <input className="tm-input w-full" value={notes} onChange={(e) => setNotes(e.target.value)} placeholder={isAr ? 'تعليمات للمكتب المسلّم...' : 'Payout instructions...'} />
@@ -840,8 +1030,8 @@ export function TransfersPage({
                 </div>
                 <div className="mt-3 border-t pt-2.5 text-[12px]" style={{ borderColor: 'var(--border-hairline)', color: 'var(--text-muted)' }}>
                   {isAr
-                    ? 'تنبيه: الرسوم تُحفظ كمرجع ولا تُرحّل تلقائياً للصندوق حالياً.'
-                    : 'Note: feeAmount is stored only; not auto-posted to cashbox yet.'}
+                    ? 'تُرحّل الرسوم تلقائياً وبشكل ذرّي مع أصل الحوالة إلى الصندوق أو حساب الشريك.'
+                    : 'Fees are posted atomically with the transfer principal to the cashbox or partner account.'}
                 </div>
               </div>
             </div>
@@ -892,7 +1082,7 @@ export function TransfersPage({
                 tone={TRANSFER_STATUS_META[detail.transfer.statusCode ?? 'PENDING']?.tone ?? 'neutral'}
               />
               <div className="flex flex-wrap gap-2">
-                {detail.transfer.statusCode === 'PENDING' && (
+                {canEdit && detail.transfer.statusCode === 'PENDING' && (
                   <>
                     <button type="button" onClick={() => void handleTransition('PROCESSING')} className="tm-btn-secondary" style={{ minHeight: '34px' }}>
                       {isAr ? 'بدء المعالجة' : 'Processing'}
@@ -902,12 +1092,12 @@ export function TransfersPage({
                     </button>
                   </>
                 )}
-                {detail.transfer.statusCode === 'PROCESSING' && (
+                {canEdit && detail.transfer.statusCode === 'PROCESSING' && (
                   <button type="button" onClick={() => void handleTransition('READY')} className="tm-btn-primary" style={{ minHeight: '34px' }}>
                     {isAr ? 'تجهيز للتسليم' : 'Mark Ready'}
                   </button>
                 )}
-                {detail.transfer.statusCode === 'READY' && (
+                {canDeliver && detail.transfer.statusCode === 'READY' && (
                   <button type="button" onClick={openDeliveryModal} className="tm-btn-primary flex items-center gap-1.5" style={{ minHeight: '36px' }}>
                     <CheckCircle2 className="h-4 w-4" />
                     <span>{isAr ? 'تسليم للمستلم' : 'Deliver Transfer'}</span>
@@ -988,9 +1178,11 @@ export function TransfersPage({
             <div className="space-y-2 border-t pt-4" style={{ borderColor: 'var(--border-hairline)' }}>
               <div className="flex items-center justify-between">
                 <h4 className="text-[13px] font-bold">{isAr ? `الرسوم والمصاريف (${detail.charges.length})` : `Charges (${detail.charges.length})`}</h4>
-                <button type="button" onClick={() => setChargeOpen(true)} className="tm-btn-secondary text-[12px]" style={{ minHeight: '32px' }}>
-                  {isAr ? '+ بند مالي' : '+ Add Charge'}
-                </button>
+                {canAddCharge && detail.transfer.statusCode !== 'CANCELLED' && detail.transfer.statusCode !== 'RETURNED' && (
+                  <button type="button" onClick={() => setChargeOpen(true)} className="tm-btn-secondary text-[12px]" style={{ minHeight: '32px' }}>
+                    {isAr ? '+ بند مالي' : '+ Add Charge'}
+                  </button>
+                )}
               </div>
               {detail.charges.map((ch) => (
                 <div key={ch.id} className="flex items-center justify-between border-b py-2 text-[13px]" style={{ borderColor: 'var(--border-hairline)' }}>
@@ -1025,25 +1217,45 @@ export function TransfersPage({
             </div>
 
             {/* Quarantined Reverse-Fitts Danger Zone */}
-            {(detail.transfer.statusCode === 'PENDING' || detail.transfer.statusCode === 'PROCESSING' || detail.transfer.statusCode === 'READY') && (
-              <div className="flex items-center justify-between border-t pt-4" style={{ borderColor: 'var(--border-hairline)' }}>
+            {canCancel && (detail.transfer.statusCode === 'PENDING' || detail.transfer.statusCode === 'PROCESSING' || detail.transfer.statusCode === 'READY' || detail.transfer.statusCode === 'DELIVERED') && (
+              <div className="flex flex-wrap items-center justify-between gap-2 border-t pt-4" style={{ borderColor: 'var(--border-hairline)' }}>
                 <span className="text-[12px]" style={{ color: 'var(--text-muted)' }}>
-                  {isAr ? 'إلغاء الحوالة يُنشئ قيوداً عكسية موثّقة (لا يوجد حذف).' : 'Cancelling posts compensating reversals (never deletes).'}
+                  {isAr ? 'الإلغاء أو الإرجاع يُنشئ قيوداً عكسية موثّقة (لا يوجد حذف).' : 'Cancel/Return posts compensating reversals (never deletes).'}
                 </span>
-                <button
-                  type="button"
-                  onClick={() => setCancelOpen(true)}
-                  className="flex min-h-[34px] items-center gap-1.5 border px-3 text-[12px] font-semibold"
-                  style={{
-                    borderRadius: 'var(--radius-control)',
-                    borderColor: 'var(--state-danger-border)',
-                    backgroundColor: 'var(--state-danger-bg)',
-                    color: 'var(--state-danger)'
-                  }}
-                >
-                  <Ban className="h-3.5 w-3.5" />
-                  <span>{isAr ? 'إلغاء الحوالة' : 'Cancel Transfer'}</span>
-                </button>
+                <div className="flex gap-2">
+                  {(detail.transfer.statusCode === 'READY' || detail.transfer.statusCode === 'DELIVERED') && (
+                    <button
+                      type="button"
+                      onClick={() => setReturnOpen(true)}
+                      className="flex min-h-[34px] items-center gap-1.5 border px-3 text-[12px] font-semibold"
+                      style={{
+                        borderRadius: 'var(--radius-control)',
+                        borderColor: 'var(--state-warning-border)',
+                        backgroundColor: 'var(--state-warning-bg)',
+                        color: 'var(--state-warning)'
+                      }}
+                    >
+                      <RotateCcw className="h-3.5 w-3.5" />
+                      <span>{isAr ? 'إرجاع الحوالة' : 'Return Transfer'}</span>
+                    </button>
+                  )}
+                  {(detail.transfer.statusCode === 'PENDING' || detail.transfer.statusCode === 'PROCESSING' || detail.transfer.statusCode === 'READY') && (
+                    <button
+                      type="button"
+                      onClick={() => setCancelOpen(true)}
+                      className="flex min-h-[34px] items-center gap-1.5 border px-3 text-[12px] font-semibold"
+                      style={{
+                        borderRadius: 'var(--radius-control)',
+                        borderColor: 'var(--state-danger-border)',
+                        backgroundColor: 'var(--state-danger-bg)',
+                        color: 'var(--state-danger)'
+                      }}
+                    >
+                      <Ban className="h-3.5 w-3.5" />
+                      <span>{isAr ? 'إلغاء الحوالة' : 'Cancel Transfer'}</span>
+                    </button>
+                  )}
+                </div>
               </div>
             )}
           </div>
@@ -1059,23 +1271,70 @@ export function TransfersPage({
       >
         {detail && (
           <form onSubmit={handleDeliver} className="space-y-4">
+            <div className="grid grid-cols-2 border p-0.5" style={{ borderColor: 'var(--border-control)', borderRadius: 'var(--radius-control)' }}>
+              {(['CASHBOX', 'PARTNER'] as const).map((src) => (
+                <button
+                  key={src}
+                  type="button"
+                  onClick={() => {
+                    setDelPayoutSource(src);
+                    if (src === 'CASHBOX') {
+                      setDelPartnerId('');
+                      if (delFeePaidBy === 'PARTNER') setDelFeePaidBy('RECEIVER');
+                    } else {
+                      setDelCashboxId('');
+                    }
+                  }}
+                  className="min-h-[36px] text-[12px] font-semibold"
+                  style={{
+                    borderRadius: '2px',
+                    backgroundColor: delPayoutSource === src ? 'var(--brand-fill)' : 'transparent',
+                    color: delPayoutSource === src ? 'var(--brand-fill-fg)' : 'var(--text-secondary)'
+                  }}
+                >
+                  {src === 'CASHBOX' ? (isAr ? 'صرف نقدي من صندوق' : 'Direct Cashbox') : (isAr ? 'تسليم عبر شريك خارجي' : 'Delivery Partner')}
+                </button>
+              ))}
+            </div>
+
             <div className="grid gap-3 sm:grid-cols-2">
               <div>
                 <label className="mb-1 block text-[12px] font-semibold">{isAr ? 'العميل المستلم *' : 'Receiver *'}</label>
-                <select className="tm-input w-full" value={delReceiverId} onChange={(e) => setDelReceiverId(e.target.value)} required>
+                <select
+                  className="tm-input w-full"
+                  value={delReceiverId}
+                  onChange={(e) => setDelReceiverId(e.target.value)}
+                  disabled={detail.transfer.receiverCustomerId != null}
+                  required
+                >
                   <option value="">{isAr ? '— اختر المستلم —' : '— Select —'}</option>
                   {customers.filter((c) => c.isActive).map((c) => <option key={c.id} value={c.id}>{c.fullName}</option>)}
                 </select>
+                {detail.transfer.receiverCustomerId != null && (
+                  <div className="mt-1 text-[11px]" style={{ color: 'var(--text-muted)' }}>
+                    {isAr ? 'مقفول على المستلم المحدد في الحوالة.' : 'Locked to designated transfer receiver.'}
+                  </div>
+                )}
               </div>
-              <div>
-                <label className="mb-1 block text-[12px] font-semibold">{isAr ? 'صرف نقدي من صندوق' : 'Payout Cashbox'}</label>
-                <select className="tm-input w-full" value={delCashboxId} onChange={(e) => setDelCashboxId(e.target.value)}>
-                  <option value="">{isAr ? '— بدون صرف مباشر من الصندوق —' : '— No direct cashbox payout —'}</option>
-                  {destCashboxesForDetail.map((cb) => (
-                    <option key={cb.id} value={cb.id}>{cb.name} ({formatMoney(cb.currentBalance, cb.currencyCode)})</option>
-                  ))}
-                </select>
-              </div>
+              {delPayoutSource === 'CASHBOX' ? (
+                <div>
+                  <label className="mb-1 block text-[12px] font-semibold">{isAr ? 'صرف نقدي من صندوق *' : 'Payout Cashbox *'}</label>
+                  <select className="tm-input w-full" value={delCashboxId} onChange={(e) => setDelCashboxId(e.target.value)} required>
+                    <option value="">{isAr ? '— اختر الصندوق —' : '— Select Cashbox —'}</option>
+                    {destCashboxesForDetail.map((cb) => (
+                      <option key={cb.id} value={cb.id}>{cb.name} ({formatMoney(cb.currentBalance, cb.currencyCode)})</option>
+                    ))}
+                  </select>
+                </div>
+              ) : (
+                <div>
+                  <label className="mb-1 block text-[12px] font-semibold">{isAr ? 'شريك التسليم *' : 'Delivery Partner *'}</label>
+                  <select className="tm-input w-full" value={delPartnerId} onChange={(e) => setDelPartnerId(e.target.value)} required>
+                    <option value="">{isAr ? '— اختر الشريك —' : '— Select Partner —'}</option>
+                    {partners.filter((p) => p.isActive).map((p) => <option key={p.id} value={p.id}>{p.name}</option>)}
+                  </select>
+                </div>
+              )}
             </div>
 
             {delOverdraft && (
@@ -1102,39 +1361,30 @@ export function TransfersPage({
 
             <div className="grid gap-3 sm:grid-cols-3">
               <div>
-                <label className="mb-1 block text-[12px] font-semibold">{isAr ? 'شريك التسليم (اختياري)' : 'Delivery Partner'}</label>
-                <select className="tm-input w-full" value={delPartnerId} onChange={(e) => setDelPartnerId(e.target.value)}>
-                  <option value="">{isAr ? '— تسليم مباشر من مكتبنا —' : '— Direct Office —'}</option>
-                  {partners.filter((p) => p.isActive).map((p) => <option key={p.id} value={p.id}>{p.name}</option>)}
-                </select>
-              </div>
-              <div>
                 <label className="mb-1 block text-[12px] font-semibold">{isAr ? 'عمولة التسليم' : 'Delivery Fee'}</label>
                 <input className="tm-input tm-code w-full" type="number" step="any" min="0" value={delFee} onChange={(e) => setDelFee(e.target.value)} />
               </div>
               <div>
+                <label className="mb-1 block text-[12px] font-semibold">{isAr ? 'عملة العمولة' : 'Fee Currency'}</label>
+                <select className="tm-input w-full" value={delFeeCurrencyId} onChange={(e) => setDelFeeCurrencyId(e.target.value)}>
+                  {currencies.filter((c) => c.isActive).map((c) => <option key={c.id} value={c.id}>{c.code}</option>)}
+                </select>
+              </div>
+              <div>
                 <label className="mb-1 block text-[12px] font-semibold">{isAr ? 'الجهة المتحملة للعمولة' : 'Fee Paid By'}</label>
                 <select className="tm-input w-full" value={delFeePaidBy} onChange={(e) => setDelFeePaidBy(e.target.value as FeePaidBy)}>
-                  {(['PARTNER', 'RECEIVER', 'SENDER', 'CENTER'] as FeePaidBy[]).map((k) => (
+                  {(['RECEIVER', 'SENDER', 'CENTER', ...(delPayoutSource === 'PARTNER' ? ['PARTNER'] : [])] as FeePaidBy[]).map((k) => (
                     <option key={k} value={k}>{isAr ? FEE_PAID_BY_LABELS[k].ar : FEE_PAID_BY_LABELS[k].en}</option>
                   ))}
                 </select>
               </div>
             </div>
 
-            {delFeePaidBy === 'RECEIVER' && Number(delFee) > 0 && (
+            {delFeePaidBy === 'RECEIVER' && Number(delFee) > 0 && delSameFeeCurr && (
               <label className="flex items-center gap-2 border p-3 text-[12px]" style={{ borderColor: 'var(--border-hairline)', borderRadius: 'var(--radius-control)' }}>
                 <input type="checkbox" checked={deductFeeFromReceiver} onChange={(e) => setDeductFeeFromReceiver(e.target.checked)} />
                 <span>{isAr ? 'خصم عمولة التسليم من المبلغ الصافي المسلم للمستلم' : 'Deduct delivery fee from payout amount'}</span>
               </label>
-            )}
-
-            {delPartnerId && delCashboxId && (
-              <div className="border p-3 text-[12px] font-semibold" style={{ backgroundColor: 'var(--state-warning-bg)', borderColor: 'var(--state-warning-border)', color: 'var(--state-warning)', borderRadius: 'var(--radius-control)' }}>
-                {isAr
-                  ? 'تنبيه محاسبي: تحديد صندوق وشريك تسليم معاً يخصم المبلغ مرتين في الباك إند الحالي — اختر أحدهما فقط حتى يُصلح المبرمج هذا القيد.'
-                  : 'Warning: Selecting both payout cashbox and delivery partner double-debits in current backend.'}
-              </div>
             )}
 
             {/* Honest Live Net Cash Handover Summary */}
@@ -1191,6 +1441,32 @@ export function TransfersPage({
         </form>
       </Modal>
 
+      {/* Danger Return Transfer Modal */}
+      <Modal
+        open={returnOpen}
+        onClose={() => setReturnOpen(false)}
+        title={isAr ? 'إرجاع الحوالة وإنشاء قيد عكسي' : 'Return Transfer (Compensating Reversal)'}
+        tone="danger"
+        maxWidth="max-w-md"
+      >
+        <form onSubmit={handleReturn} className="space-y-4">
+          <p className="border p-3 text-[12px]" style={{ backgroundColor: 'var(--state-warning-bg)', borderColor: 'var(--state-warning-border)', color: 'var(--state-warning)', borderRadius: 'var(--radius-control)' }}>
+            {isAr
+              ? 'سيتم تغيير حالة الحوالة إلى مرتجعة (RETURNED) وإنشاء قيود عكسية موثّقة لجميع حركات الصندوق أو الشريك المرتبطة بها.'
+              : 'Transfer status will change to RETURNED with compensating reversal entries for all linked ledger movements.'}
+          </p>
+          <div>
+            <label className="mb-1 block text-[12px] font-semibold">{isAr ? 'سبب الإرجاع الإلزامي (3 أحرف+) *' : 'Mandatory Reason *'}</label>
+            <textarea className="tm-input w-full py-2" rows={3} minLength={3} value={returnReason} onChange={(e) => setReturnReason(e.target.value)} required />
+          </div>
+          <input className="tm-input w-full" placeholder={isAr ? 'ملاحظات إضافية (اختياري)' : 'Notes (optional)'} value={returnNotes} onChange={(e) => setReturnNotes(e.target.value)} />
+          <div className="flex justify-end gap-2">
+            <button type="button" autoFocus onClick={() => setReturnOpen(false)} className="tm-btn-secondary">{isAr ? 'تراجع' : 'Keep'}</button>
+            <button type="submit" disabled={submitting} className="tm-btn-danger">{isAr ? 'تأكيد الإرجاع' : 'Confirm Return'}</button>
+          </div>
+        </form>
+      </Modal>
+
       {/* Add Charge Modal */}
       <Modal open={chargeOpen} onClose={() => setChargeOpen(false)} title={isAr ? 'إضافة رسوم أو مصاريف للحوالة' : 'Add Transfer Charge'} maxWidth="max-w-md">
         <form onSubmit={handleAddCharge} className="space-y-3">
@@ -1210,17 +1486,44 @@ export function TransfersPage({
             </div>
             <div>
               <label className="mb-1 block text-[12px] font-semibold">{isAr ? 'العملة' : 'Currency'}</label>
-              <select className="tm-input w-full" value={chgCurrencyId || String(detail?.transfer.sourceCurrencyId ?? '')} onChange={(e) => setChgCurrencyId(e.target.value)}>
+              <select className="tm-input w-full" value={chgCurrencyId || String(detail?.transfer.sourceCurrencyId ?? '')} onChange={(e) => { setChgCurrencyId(e.target.value); setChgCashboxId(''); }}>
                 {currencies.filter((c) => c.isActive).map((c) => <option key={c.id} value={c.id}>{c.code}</option>)}
               </select>
             </div>
           </div>
-          <select className="tm-input w-full" value={chgCashboxId} onChange={(e) => setChgCashboxId(e.target.value)}>
-            <option value="">{isAr ? '— ربط بصندوق (اختياري) —' : '— Optional Cashbox —'}</option>
-            {cashboxes.filter((cb) => cb.isActive && cb.currencyId === Number(chgCurrencyId || detail?.transfer.sourceCurrencyId)).map((cb) => (
-              <option key={cb.id} value={cb.id}>{cb.name}</option>
+          <div className="grid grid-cols-3 border p-0.5 text-[12px]" style={{ borderColor: 'var(--border-control)', borderRadius: 'var(--radius-control)' }}>
+            {(['NONE', 'CASHBOX', 'PARTNER'] as const).map((t) => (
+              <button
+                key={t}
+                type="button"
+                onClick={() => { setChgTarget(t); setChgCashboxId(''); setChgPartnerId(''); }}
+                className="min-h-[32px] font-semibold"
+                style={{
+                  borderRadius: '2px',
+                  backgroundColor: chgTarget === t ? 'var(--brand-fill)' : 'transparent',
+                  color: chgTarget === t ? 'var(--brand-fill-fg)' : 'var(--text-secondary)'
+                }}
+              >
+                {t === 'NONE' ? (isAr ? 'بدون ربط' : 'None') : t === 'CASHBOX' ? (isAr ? 'صندوق' : 'Cashbox') : (isAr ? 'شريك' : 'Partner')}
+              </button>
             ))}
-          </select>
+          </div>
+          {chgTarget === 'CASHBOX' && (
+            <select className="tm-input w-full" value={chgCashboxId} onChange={(e) => setChgCashboxId(e.target.value)} required>
+              <option value="">{isAr ? '— اختر الصندوق —' : '— Select Cashbox —'}</option>
+              {cashboxes.filter((cb) => cb.isActive && cb.currencyId === Number(chgCurrencyId || detail?.transfer.sourceCurrencyId)).map((cb) => (
+                <option key={cb.id} value={cb.id}>{cb.name}</option>
+              ))}
+            </select>
+          )}
+          {chgTarget === 'PARTNER' && (
+            <select className="tm-input w-full" value={chgPartnerId} onChange={(e) => setChgPartnerId(e.target.value)} required>
+              <option value="">{isAr ? '— اختر الشريك —' : '— Select Partner —'}</option>
+              {partners.filter((p) => p.isActive).map((p) => (
+                <option key={p.id} value={p.id}>{p.name}</option>
+              ))}
+            </select>
+          )}
           <input className="tm-input w-full" placeholder={isAr ? 'البيان' : 'Description'} value={chgDesc} onChange={(e) => setChgDesc(e.target.value)} />
           <div className="flex justify-end gap-2 pt-2">
             <button type="button" onClick={() => setChargeOpen(false)} className="tm-btn-secondary">{isAr ? 'إلغاء' : 'Cancel'}</button>

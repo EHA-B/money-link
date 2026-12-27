@@ -9,6 +9,8 @@ import { withWriteTransaction } from '../db/dialect';
 import { CashboxRepository } from '../repositories/cashbox.repository';
 import { ReferenceRepository } from '../repositories/reference.repository';
 import { ShipmentRepository } from '../repositories/shipment.repository';
+import { NotificationRepository } from '../repositories/system.repository';
+import { UserRepository } from '../repositories/user.repository';
 import { runIdempotent } from '../utils/idempotency';
 import { compareMoney, toNonNegativeStorageString, toStorageString } from '../utils/money';
 import { generateUuid, nextDocumentNumber } from '../utils/uuid';
@@ -45,7 +47,9 @@ export class ShipmentService {
     private readonly authz: AuthorizationService,
     private readonly audit: AuditService,
     private readonly syncOutbox: SyncOutboxService,
-    private readonly cashboxRepo?: CashboxRepository
+    private readonly cashboxRepo?: CashboxRepository,
+    private readonly notificationRepo?: NotificationRepository,
+    private readonly userRepo?: UserRepository
   ) {}
 
   async createShipment(input: unknown): Promise<ShipmentDetailDto> {
@@ -215,6 +219,29 @@ export class ShipmentService {
         oldValues: { statusCode: currentCode },
         newValues: { statusCode: parsed.statusCode, location: parsed.location ?? null }
       });
+
+      if (
+        this.notificationRepo &&
+        this.userRepo &&
+        ['ARRIVED', 'READY_FOR_DELIVERY', 'DELIVERED', 'LOST'].includes(parsed.statusCode)
+      ) {
+        const recipientIds = await this.userRepo.listActiveUserIdsByPermissions(
+          ['SHIPMENT_MANAGE', 'SHIPMENT_VIEW'],
+          trx
+        );
+        for (const recipientId of recipientIds) {
+          await this.notificationRepo.insert(
+            {
+              userId: recipientId,
+              title: `Shipment Status: ${parsed.statusCode}`,
+              message: `Shipment ${shipment.trackingNumber} updated to ${parsed.statusCode}${parsed.location ? ` at ${parsed.location}` : ''}.`,
+              notificationType: 'SHIPMENT',
+              shipmentId: shipment.id
+            },
+            trx
+          );
+        }
+      }
 
       return { shipment: updated, statusHistory };
     });

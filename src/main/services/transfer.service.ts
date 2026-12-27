@@ -14,7 +14,9 @@ import { CashboxRepository } from '../repositories/cashbox.repository';
 import { CustomerRepository } from '../repositories/customer.repository';
 import { PartnerRepository } from '../repositories/partner.repository';
 import { ReferenceRepository } from '../repositories/reference.repository';
+import { NotificationRepository } from '../repositories/system.repository';
 import { TransferRepository } from '../repositories/transfer.repository';
+import { UserRepository } from '../repositories/user.repository';
 import { runIdempotent } from '../utils/idempotency';
 import { oppositeDirection } from '../utils/ledger';
 import { maskSensitiveValue } from '../utils/logger';
@@ -60,8 +62,31 @@ export class TransferService {
     private readonly session: SessionService,
     private readonly authz: AuthorizationService,
     private readonly audit: AuditService,
-    private readonly syncOutbox: SyncOutboxService
+    private readonly syncOutbox: SyncOutboxService,
+    private readonly notificationRepo?: NotificationRepository,
+    private readonly userRepo?: UserRepository
   ) {}
+
+  private async notifyPermissions(
+    trx: Knex.Transaction,
+    permissionCodes: string[],
+    data: { title: string; message: string; transferId: number }
+  ): Promise<void> {
+    if (!this.notificationRepo || !this.userRepo) return;
+    const recipientIds = await this.userRepo.listActiveUserIdsByPermissions(permissionCodes, trx);
+    for (const userId of recipientIds) {
+      await this.notificationRepo.insert(
+        {
+          userId,
+          title: data.title,
+          message: data.message,
+          notificationType: 'TRANSFER',
+          transferId: data.transferId
+        },
+        trx
+      );
+    }
+  }
 
   /**
    * Atomic + idempotent transfer creation:
@@ -483,6 +508,19 @@ export class TransferService {
               notes: parsed.notes ?? null
             }
           });
+          if (parsed.targetStatusCode === 'READY') {
+            await this.notifyPermissions(trx, ['TRANSFER_DELIVER', 'TRANSFER_VIEW'], {
+              title: 'Transfer Ready for Delivery',
+              message: `Transfer ${updated.transferNumber} (${updated.destinationAmount}${updated.destinationCurrencyCode ? ` ${updated.destinationCurrencyCode}` : ''}) is ready for payout.`,
+              transferId: updated.id
+            });
+          } else if (parsed.targetStatusCode === 'RETURNED') {
+            await this.notifyPermissions(trx, ['TRANSFER_CANCEL', 'TRANSFER_VIEW'], {
+              title: 'Transfer Returned',
+              message: `Transfer ${updated.transferNumber} was returned: ${parsed.reason ?? ''}`.trim(),
+              transferId: updated.id
+            });
+          }
           if (updated.uuid) {
             await this.syncOutbox.enqueue(trx, {
               entityTable: 'transfers',
@@ -554,6 +592,11 @@ export class TransferService {
             action: 'CANCEL',
             oldValues: { statusCode: currentCode },
             newValues: { statusCode: 'CANCELLED', reason: parsed.reason }
+          });
+          await this.notifyPermissions(trx, ['TRANSFER_CANCEL', 'TRANSFER_VIEW'], {
+            title: 'Transfer Cancelled',
+            message: `Transfer ${transfer.transferNumber} was cancelled: ${parsed.reason}`,
+            transferId: transfer.id
           });
           if (transfer.uuid) {
             await this.syncOutbox.enqueue(trx, {

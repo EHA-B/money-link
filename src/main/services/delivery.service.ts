@@ -9,7 +9,9 @@ import { CashboxRepository } from '../repositories/cashbox.repository';
 import { CustomerRepository } from '../repositories/customer.repository';
 import { PartnerRepository } from '../repositories/partner.repository';
 import { ReferenceRepository } from '../repositories/reference.repository';
+import { NotificationRepository } from '../repositories/system.repository';
 import { TransferRepository } from '../repositories/transfer.repository';
+import { UserRepository } from '../repositories/user.repository';
 import { runIdempotent } from '../utils/idempotency';
 import { compareMoney, subMoney, toNonNegativeStorageString, toStorageString } from '../utils/money';
 import { generateUuid } from '../utils/uuid';
@@ -28,7 +30,9 @@ export class DeliveryService {
     private readonly session: SessionService,
     private readonly authz: AuthorizationService,
     private readonly audit: AuditService,
-    private readonly syncOutbox: SyncOutboxService
+    private readonly syncOutbox: SyncOutboxService,
+    private readonly notificationRepo?: NotificationRepository,
+    private readonly userRepo?: UserRepository
   ) {}
 
   /**
@@ -339,6 +343,24 @@ export class DeliveryService {
             action: 'DELIVER',
             newValues: delivery
           });
+          if (this.notificationRepo && this.userRepo) {
+            const recipientIds = await this.userRepo.listActiveUserIdsByPermissions(
+              ['TRANSFER_VIEW', 'TRANSFER_DELIVER'],
+              trx
+            );
+            for (const recipientId of recipientIds) {
+              await this.notificationRepo.insert(
+                {
+                  userId: recipientId,
+                  title: 'Transfer Delivered',
+                  message: `Transfer ${transfer.transferNumber} (${amountDeliveredStr}) was delivered to ${delivery.verifiedName ?? receiver.fullName}.`,
+                  notificationType: 'TRANSFER',
+                  transferId: transfer.id
+                },
+                trx
+              );
+            }
+          }
           await this.syncOutbox.enqueue(trx, {
             entityTable: 'transfer_deliveries',
             entityUuid: deliveryUuid,

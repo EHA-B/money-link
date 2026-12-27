@@ -4,7 +4,7 @@ import { BrandLogo } from './components/BrandLogo';
 import { CommandPalette } from './components/CommandPalette';
 import { LoginView } from './components/LoginView';
 import { SplashScreen } from './components/SplashScreen';
-import { ToastViewport, type ToastItem } from './components/ui';
+import { Modal, ToastViewport, type ToastItem } from './components/ui';
 import { DashboardPage } from './pages/DashboardPage';
 import { TransfersPage } from './pages/TransfersPage';
 import { CashboxesPage } from './pages/CashboxesPage';
@@ -16,9 +16,9 @@ import { SystemPage } from './pages/SystemPage';
 import { api, isElectronBridge, seedLiveDemoWorkspace } from './services/api';
 import { formatApiError } from './lib/errorMessages';
 import type {
-  AppLocale, CashboxDto, ColorMode, CurrencyDto, CustomerDto, ExchangeRateDto,
-  ExternalPartnerDto, FinancialCategoryDto, InvoiceDto, PageKey, ReconciliationReportDto,
-  SessionDto, ShipmentDto, SyncStatusDto, TransferDto
+  AppLocale, CashboxDto, ColorMode, CurrencyDto, CustomerDto, DashboardSummaryDto, ExchangeRateDto,
+  ExternalPartnerDto, FinancialCategoryDto, InvoiceDto, NotificationDto, PageKey, ReconciliationReportDto,
+  SessionDto, ShipmentDto, StatusDto, SyncStatusDto, TransferDto
 } from './types/api';
 
 function readPref<T extends string>(key: string, fallback: T, allowed: readonly T[]): T {
@@ -69,6 +69,18 @@ export function App() {
   const [invoices, setInvoices] = useState<InvoiceDto[]>([]);
   const [reconcile, setReconcile] = useState<ReconciliationReportDto | null>(null);
   const [syncStatus, setSyncStatus] = useState<SyncStatusDto | null>(null);
+  const [dashboardSummary, setDashboardSummary] = useState<DashboardSummaryDto | null>(null);
+  const [transferStatuses, setTransferStatuses] = useState<StatusDto[]>([]);
+  const [shipmentStatuses, setShipmentStatuses] = useState<StatusDto[]>([]);
+  const [notifications, setNotifications] = useState<NotificationDto[]>([]);
+
+  // Password change modal (accessible to ALL roles) & forced password change state
+  const [pwdModalOpen, setPwdModalOpen] = useState(false);
+  const [curPwd, setCurPwd] = useState('');
+  const [newPwd, setNewPwd] = useState('');
+  const [confirmPwd, setConfirmPwd] = useState('');
+  const [pwdBusy, setPwdBusy] = useState(false);
+  const [pwdError, setPwdError] = useState<string | null>(null);
 
   // Cross-page deep-link helpers
   const [selectedTransferId, setSelectedTransferId] = useState<number | null>(null);
@@ -127,10 +139,10 @@ export function App() {
   }, [session]);
 
   const refreshAll = useCallback(async () => {
-    const [currs, rt, cats, cbs, custs, prts, trs, shps, invs, rec, syn] = await Promise.all([
+    const [currs, rt, cats, cbs, custs, prts, trs, shps, invs, rec, syn, dash, trSt, shSt, notifs] = await Promise.all([
       api.reference.listCurrencies(true).catch(() => []),
       api.reference.listExchangeRates({ pageSize: 50 }).then((r) => r.rows).catch(() => []),
-      api.reference.listCategories().catch(() => []),
+      api.reference.listCategories({ includeInactive: true }).catch(() => []),
       api.cashboxes.list(true).catch(() => []),
       api.customers.search({ pageSize: 100, includeInactive: true }).then((r) => r.rows).catch(() => []),
       api.partners.list({ pageSize: 100, includeInactive: true }).then((r) => r.rows).catch(() => []),
@@ -138,7 +150,11 @@ export function App() {
       api.shipments.search({ pageSize: 100 }).then((r) => r.rows).catch(() => []),
       api.invoices.search({ pageSize: 100 }).then((r) => r.rows).catch(() => []),
       api.system.reconcile().catch(() => null),
-      api.sync.getStatus().catch(() => null)
+      api.sync.getStatus().catch(() => null),
+      api.system.getDashboardSummary().catch(() => null),
+      api.reference.listTransferStatuses().catch(() => []),
+      api.reference.listShipmentStatuses().catch(() => []),
+      api.system.listNotifications(false).catch(() => [])
     ]);
     setCurrencies(currs);
     setRates(rt);
@@ -151,6 +167,10 @@ export function App() {
     setInvoices(invs);
     setReconcile(rec);
     setSyncStatus(syn);
+    setDashboardSummary(dash);
+    setTransferStatuses(trSt);
+    setShipmentStatuses(shSt);
+    setNotifications(notifs);
   }, []);
 
   useEffect(() => {
@@ -159,7 +179,9 @@ export function App() {
       .then(async (s) => {
         if (s) {
           setSession(s);
-          await refreshAll();
+          if (!s.user.mustChangePassword) {
+            await refreshAll();
+          }
         }
       })
       .finally(() => setBooting(false));
@@ -167,6 +189,15 @@ export function App() {
 
   async function handleLoggedIn(s: SessionDto) {
     setSession(s);
+    if (s.user.mustChangePassword) {
+      pushToast(
+        'info',
+        locale === 'ar'
+          ? 'يجب تغيير كلمة المرور قبل استخدام النظام.'
+          : 'You must change your password before continuing.'
+      );
+      return;
+    }
     await refreshAll();
     pushToast('success', locale === 'ar' ? `أهلاً بك، ${s.user.fullName}` : `Welcome back, ${s.user.fullName}`);
   }
@@ -174,6 +205,58 @@ export function App() {
   async function handleLogout() {
     await api.auth.logout().catch(() => {});
     setSession(null);
+    setActivePage('dashboard');
+    setPwdModalOpen(false);
+    setCurPwd('');
+    setNewPwd('');
+    setConfirmPwd('');
+    setPwdError(null);
+  }
+
+  async function handleDatabaseRestored() {
+    await api.auth.logout().catch(() => {});
+    setSession(null);
+    setActivePage('dashboard');
+    pushToast(
+      'success',
+      locale === 'ar'
+        ? 'تمت استعادة قاعدة البيانات بنجاح. يُرجى تسجيل الدخول من جديد.'
+        : 'Database restored successfully. Please sign in again.'
+    );
+  }
+
+  async function handlePasswordSubmit(e: React.FormEvent, isForced: boolean) {
+    e.preventDefault();
+    setPwdError(null);
+    if (newPwd !== confirmPwd) {
+      setPwdError(locale === 'ar' ? 'كلمتا المرور الجديدتان غير متطابقتين.' : 'New passwords do not match.');
+      return;
+    }
+    setPwdBusy(true);
+    try {
+      await api.auth.changePassword({ currentPassword: curPwd, newPassword: newPwd });
+      setCurPwd('');
+      setNewPwd('');
+      setConfirmPwd('');
+      setPwdModalOpen(false);
+      if (isForced) {
+        const refreshed = await api.auth.getSession();
+        if (refreshed) {
+          setSession(refreshed);
+          await refreshAll();
+        }
+      }
+      pushToast(
+        'success',
+        locale === 'ar' ? 'تم تغيير كلمة المرور بنجاح.' : 'Password changed successfully.'
+      );
+    } catch (err) {
+      const msg = formatApiError(err, locale);
+      setPwdError(msg);
+      pushToast('error', msg);
+    } finally {
+      setPwdBusy(false);
+    }
   }
 
   async function handleSeedDemo() {
@@ -234,7 +317,81 @@ export function App() {
     );
   }
 
-  const readyCount = transfers.filter((t) => t.statusCode === 'READY').length;
+  if (session.user.mustChangePassword) {
+    const isAr = locale === 'ar';
+    return (
+      <div
+        className="flex min-h-screen items-center justify-center p-6"
+        style={{ backgroundColor: 'var(--bg-canvas)' }}
+      >
+        <div
+          className="w-full max-w-[440px] border p-7"
+          style={{
+            backgroundColor: 'var(--bg-surface)',
+            borderColor: 'var(--border-control)',
+            borderTop: '3px solid var(--text-primary)',
+            borderRadius: 'var(--radius-panel)'
+          }}
+        >
+          <div className="mb-4 flex items-center gap-3 border-b pb-4" style={{ borderColor: 'var(--border-hairline)' }}>
+            <BrandLogo size={34} />
+            <div>
+              <h1 className="text-[18px] font-bold" style={{ color: 'var(--text-primary)' }}>
+                {isAr ? 'تغيير كلمة المرور إلزامي' : 'Password Change Required'}
+              </h1>
+              <p className="text-[12px]" style={{ color: 'var(--text-muted)' }}>
+                {isAr
+                  ? 'لحماية النظام، يجب تعيين كلمة مرور جديدة قبل الوصول لأي ميزة.'
+                  : 'For security, set a new password before accessing system features.'}
+              </p>
+            </div>
+          </div>
+
+          {pwdError && (
+            <div
+              role="alert"
+              className="mb-4 border px-3.5 py-2.5 text-[12px] font-semibold"
+              style={{
+                backgroundColor: 'var(--state-danger-bg)',
+                borderColor: 'var(--state-danger-border)',
+                color: 'var(--state-danger)',
+                borderRadius: 'var(--radius-control)'
+              }}
+            >
+              {pwdError}
+            </div>
+          )}
+
+          <form onSubmit={(e) => void handlePasswordSubmit(e, true)} className="space-y-3.5">
+            <div>
+              <label className="mb-1 block text-[12px] font-semibold">{isAr ? 'كلمة المرور الحالية *' : 'Current Password *'}</label>
+              <input className="tm-input w-full" type="password" value={curPwd} onChange={(e) => setCurPwd(e.target.value)} required autoFocus />
+            </div>
+            <div>
+              <label className="mb-1 block text-[12px] font-semibold">{isAr ? 'كلمة المرور الجديدة (8 أحرف+) *' : 'New Password (8+ chars) *'}</label>
+              <input className="tm-input w-full" type="password" minLength={8} value={newPwd} onChange={(e) => setNewPwd(e.target.value)} required />
+            </div>
+            <div>
+              <label className="mb-1 block text-[12px] font-semibold">{isAr ? 'تأكيد كلمة المرور الجديدة *' : 'Confirm New Password *'}</label>
+              <input className="tm-input w-full" type="password" minLength={8} value={confirmPwd} onChange={(e) => setConfirmPwd(e.target.value)} required />
+            </div>
+            <div className="flex gap-2 pt-2">
+              <button type="button" onClick={() => void handleLogout()} className="tm-btn-secondary flex-1">
+                {isAr ? 'تسجيل الخروج' : 'Sign Out'}
+              </button>
+              <button type="submit" disabled={pwdBusy} className="tm-btn-primary flex-1">
+                {pwdBusy ? (isAr ? 'جارٍ الحفظ...' : 'Saving...') : (isAr ? 'تحديث والمتابعة' : 'Update & Continue')}
+              </button>
+            </div>
+          </form>
+        </div>
+        <ToastViewport items={toasts} onDismiss={(id) => setToasts((p) => p.filter((x) => x.id !== id))} />
+      </div>
+    );
+  }
+
+  const readyCount = dashboardSummary?.counts.transfersReady ?? transfers.filter((t) => t.statusCode === 'READY').length;
+  const unreadNotificationsCount = notifications.filter((n) => !n.isRead).length;
 
   return (
     <>
@@ -255,6 +412,8 @@ export function App() {
         locale={locale}
         onToggleLocale={() => setLocale((l) => (l === 'ar' ? 'en' : 'ar'))}
         onOpenCommand={() => setCmdOpen(true)}
+        onOpenChangePassword={() => { setPwdError(null); setPwdModalOpen(true); }}
+        unreadNotificationsCount={unreadNotificationsCount}
         onQuickNewTransfer={() => {
           setActivePage('transfers');
           setOpenCreateTransferSignal((n) => n + 1);
@@ -276,6 +435,7 @@ export function App() {
             partners={partners}
             reconcile={reconcile}
             syncStatus={syncStatus}
+            dashboardSummary={dashboardSummary}
             balancesMasked={balancesMasked}
             onNavigate={setActivePage}
             onOpenTransfer={(id) => {
@@ -291,7 +451,9 @@ export function App() {
         {activePage === 'transfers' && (
           <TransfersPage
             locale={locale}
+            user={session.user}
             transfers={transfers}
+            transferStatuses={transferStatuses}
             currencies={currencies}
             customers={customers}
             partners={partners}
@@ -309,6 +471,7 @@ export function App() {
         {activePage === 'cashboxes' && (
           <CashboxesPage
             locale={locale}
+            user={session.user}
             cashboxes={cashboxes}
             currencies={currencies}
             balancesMasked={balancesMasked}
@@ -320,9 +483,11 @@ export function App() {
         {activePage === 'partners' && (
           <PartnersPage
             locale={locale}
+            user={session.user}
             partners={partners}
             currencies={currencies}
             cashboxes={cashboxes}
+            transfers={transfers}
             balancesMasked={balancesMasked}
             onRefreshAll={refreshAll}
             onToast={pushToast}
@@ -332,10 +497,13 @@ export function App() {
         {activePage === 'shipments' && (
           <ShipmentsPage
             locale={locale}
+            user={session.user}
             shipments={shipments}
+            shipmentStatuses={shipmentStatuses}
             customers={customers}
             partners={partners}
             currencies={currencies}
+            cashboxes={cashboxes}
             transfers={transfers}
             onRefreshAll={refreshAll}
             onToast={pushToast}
@@ -345,10 +513,12 @@ export function App() {
         {activePage === 'customers' && (
           <CustomersInvoicesPage
             locale={locale}
+            user={session.user}
             customers={customers}
             invoices={invoices}
             currencies={currencies}
             transfers={transfers}
+            shipments={shipments}
             onRefreshAll={refreshAll}
             onToast={pushToast}
           />
@@ -357,6 +527,7 @@ export function App() {
         {activePage === 'reference' && (
           <ReferencePage
             locale={locale}
+            user={session.user}
             currencies={currencies}
             rates={rates}
             categories={categories}
@@ -368,13 +539,46 @@ export function App() {
         {activePage === 'system' && (
           <SystemPage
             locale={locale}
+            user={session.user}
             reconcile={reconcile}
             syncStatus={syncStatus}
             onRefreshAll={refreshAll}
+            onDatabaseRestored={() => void handleDatabaseRestored()}
             onToast={pushToast}
           />
         )}
       </AppShell>
+
+      <Modal
+        open={pwdModalOpen}
+        onClose={() => setPwdModalOpen(false)}
+        title={locale === 'ar' ? 'تغيير كلمة المرور' : 'Change Password'}
+        maxWidth="max-w-md"
+      >
+        <form onSubmit={(e) => void handlePasswordSubmit(e, false)} className="space-y-3">
+          {pwdError && (
+            <div
+              role="alert"
+              className="border px-3 py-2 text-[12px] font-semibold"
+              style={{
+                backgroundColor: 'var(--state-danger-bg)',
+                borderColor: 'var(--state-danger-border)',
+                color: 'var(--state-danger)',
+                borderRadius: 'var(--radius-control)'
+              }}
+            >
+              {pwdError}
+            </div>
+          )}
+          <input className="tm-input w-full" type="password" placeholder={locale === 'ar' ? 'كلمة المرور الحالية' : 'Current Password'} value={curPwd} onChange={(e) => setCurPwd(e.target.value)} required />
+          <input className="tm-input w-full" type="password" minLength={8} placeholder={locale === 'ar' ? 'كلمة المرور الجديدة (8 أحرف+)' : 'New Password (8+ chars)'} value={newPwd} onChange={(e) => setNewPwd(e.target.value)} required />
+          <input className="tm-input w-full" type="password" minLength={8} placeholder={locale === 'ar' ? 'تأكيد كلمة المرور الجديدة' : 'Confirm New Password'} value={confirmPwd} onChange={(e) => setConfirmPwd(e.target.value)} required />
+          <div className="flex justify-end gap-2 pt-2">
+            <button type="button" onClick={() => setPwdModalOpen(false)} className="tm-btn-secondary">{locale === 'ar' ? 'إلغاء' : 'Cancel'}</button>
+            <button type="submit" disabled={pwdBusy} className="tm-btn-primary">{locale === 'ar' ? 'تحديث' : 'Update'}</button>
+          </div>
+        </form>
+      </Modal>
 
       <CommandPalette
         open={cmdOpen}

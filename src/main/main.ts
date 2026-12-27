@@ -2,6 +2,7 @@ import { app, BrowserWindow, dialog, ipcMain, Menu, session, type IpcMainInvokeE
 import fs from 'node:fs';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
+import { AppError } from '../shared/errors';
 import { createBackendContainer, type BackendContainer } from './container';
 import { initDatabase } from './db/dbManager';
 import { createSqliteKnex } from './db/knex';
@@ -190,7 +191,30 @@ async function bootstrap(): Promise<void> {
     }
   };
 
-  registerAllIpcHandlers(ipcMain, container, isTrustedSender, { backupDialogs });
+  const getContainer = (): BackendContainer => {
+    if (!container) {
+      throw new AppError('INTERNAL_ERROR', 'Backend container is not initialized');
+    }
+    return container;
+  };
+
+  const restoreHooks = {
+    closeCurrentDb: async (): Promise<void> => {
+      if (container) {
+        const dbToClose = container.db;
+        container = null;
+        await dbToClose.destroy();
+      }
+    },
+    reopenDb: async (restoredPath: string): Promise<void> => {
+      const nextKnex = createSqliteKnex(restoredPath);
+      await initDatabase(nextKnex, { dbFilePath: restoredPath, backupDir });
+      container = createBackendContainer(nextKnex, { dbFilePath: restoredPath, backupDir });
+      logger.info('app.db_reopened_after_restore', { dbFilePath: restoredPath });
+    }
+  };
+
+  registerAllIpcHandlers(ipcMain, getContainer, isTrustedSender, { backupDialogs, restoreHooks });
   mainWindow = createMainWindow();
 
   logger.info('app.started', { dbFilePath, packaged: app.isPackaged });
